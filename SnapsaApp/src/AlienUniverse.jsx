@@ -22,7 +22,7 @@ const SKINS = {
 };
 
 /** One alien. pose: idle | walking | waving | working */
-export function Alien({ variant = 'mint', pose = 'idle', size = 64, className = '', style }) {
+export function Alien({ variant = 'mint', pose = 'idle', size = 64, className = '', style, goggles = false }) {
   const id = useMemo(() => `atu${++_uid}`, []);
   const c = SKINS[variant] || SKINS.mint;
   return (
@@ -115,6 +115,15 @@ export function Alien({ variant = 'mint', pose = 'idle', size = 64, className = 
             <circle cx="48.4" cy="37.6" r="2.5" fill="#fff" />
             <circle cx="52.6" cy="46" r="1.2" fill="#fff" opacity=".8" />
           </g>
+          {goggles && (
+            <g>
+              <path d="M15 40 Q40 31 65 40" stroke="#22e4ff" strokeWidth="2.2" fill="none" strokeLinecap="round" opacity=".85" />
+              <ellipse cx="29.5" cy="42" rx="9.6" ry="12" transform="rotate(-14 29.5 42)" fill="none" stroke="#22e4ff" strokeWidth="1.8" />
+              <ellipse cx="50.5" cy="42" rx="9.6" ry="12" transform="rotate(14 50.5 42)" fill="none" stroke="#22e4ff" strokeWidth="1.8" />
+              <ellipse cx="29.5" cy="42" rx="9" ry="11.4" transform="rotate(-14 29.5 42)" fill="#22e4ff" opacity=".14" />
+              <ellipse cx="50.5" cy="42" rx="9" ry="11.4" transform="rotate(14 50.5 42)" fill="#22e4ff" opacity=".14" />
+            </g>
+          )}
           {/* mouth + cheeks */}
           <path d="M34.5 56 Q40 60.5 45.5 56" stroke={c.sh} strokeWidth="1.8" fill="none" strokeLinecap="round" />
           <ellipse cx="23.5" cy="52" rx="3.6" ry="2.2" fill="#ff6fa3" opacity=".5" />
@@ -173,59 +182,140 @@ export function UFO({ className = '', size = 120, beam = true }) {
   );
 }
 
-// fixed sparkle positions (stable, not re-randomised on every render)
-const SPARKS = [
-  [6, 12, 'p'], [18, 30, 'c'], [31, 8, 'w'], [47, 22, 'p'], [63, 10, 'c'], [78, 28, 'w'],
-  [91, 14, 'p'], [12, 52, 'c'], [38, 46, 'w'], [58, 40, 'p'], [84, 50, 'c'], [95, 36, 'w'],
-  [25, 66, 'p'], [70, 62, 'w'], [50, 70, 'c'],
-];
+// ───────────────────────── The lab ─────────────────────────
+const CODE_W = [70, 40, 86, 55, 30, 78, 48, 90, 36, 64, 82, 44, 58, 72, 34, 66];
+const CODE_C = ['#22e4ff', '#ff6fc0', '#c6a8ff', '#7cf5c9'];
+
+function CodeScreen() {
+  const rows = [...CODE_W, ...CODE_W];
+  return (
+    <div className="atu-screen">
+      <div className="atu-screen-title"><i />SNAPSA · MIND</div>
+      <div className="atu-code">
+        {rows.map((w, i) => (
+          <b key={i} style={{ width: `${w}%`, background: CODE_C[i % 4] }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WaveScreen() {
+  return (
+    <div className="atu-screen">
+      <div className="atu-screen-title"><i />SIGNAL · LIVE</div>
+      <svg viewBox="0 0 100 44" className="atu-wave" preserveAspectRatio="none">
+        <path className="atu-wave-a" d="M0 22 Q6 4 12 22 T24 22 T36 22 T48 22 T60 22 T72 22 T84 22 T96 22 T108 22" fill="none" stroke="#22e4ff" strokeWidth="1.6" />
+        <path className="atu-wave-b" d="M0 22 Q6 40 12 22 T24 22 T36 22 T48 22 T60 22 T72 22 T84 22 T96 22 T108 22" fill="none" stroke="#ff2d95" strokeWidth="1.4" />
+      </svg>
+      <div className="atu-eq">
+        {[0, 1, 2, 3, 4, 5, 6].map((n) => (
+          <b key={n} style={{ animationDelay: `${n * -0.17}s` }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Monitor({ children, className = '' }) {
+  return (
+    <div className={`atu-mon ${className}`}>
+      <div className="atu-mon-frame">{children}</div>
+      <div className="atu-mon-neck" />
+      <div className="atu-mon-foot" />
+    </div>
+  );
+}
+
+/** Holographic neural network — the alien intelligence itself. */
+function HoloMind() {
+  const L = [
+    [[18, 30], [18, 50], [18, 70]],
+    [[40, 20], [40, 40], [40, 60], [40, 80]],
+    [[62, 28], [62, 50], [62, 72]],
+    [[84, 50]],
+  ];
+  const lines = [];
+  for (let a = 0; a < L.length - 1; a++)
+    L[a].forEach((p, i) => L[a + 1].forEach((q, k) => lines.push([p, q, a * 7 + i * 3 + k])));
+  let n = 0;
+  return (
+    <div className="atu-holo">
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        <polygon className="atu-holo-hex" points="50,6 90,28 90,72 50,94 10,72 10,28" fill="none" stroke="#b44cff" strokeWidth="1" />
+        {lines.map(([p, q, k], i) => (
+          <line key={i} className="atu-holo-line" x1={p[0]} y1={p[1]} x2={q[0]} y2={q[1]} stroke="#22e4ff" strokeWidth=".6" style={{ animationDelay: `${(k % 9) * 0.22}s` }} />
+        ))}
+        {L.flat().map(([x, y], i) => (
+          <circle key={i} className="atu-holo-node" cx={x} cy={y} r={i === 12 ? 4.4 : 2.6} fill={i % 3 === 0 ? '#ff2d95' : '#22e4ff'} style={{ animationDelay: `${(n++ % 7) * 0.25}s` }} />
+        ))}
+      </svg>
+      <div className="atu-holo-label">A.I.</div>
+      <div className="atu-holo-base" />
+    </div>
+  );
+}
+
+function Rack({ className = '', leds = 9 }) {
+  return (
+    <div className={`atu-rack ${className}`}>
+      {Array.from({ length: leds }).map((_, r) => (
+        <div key={r} className="atu-rack-row">
+          <i style={{ animationDelay: `${(r * 0.31) % 2}s` }} />
+          <i style={{ animationDelay: `${(r * 0.53) % 2}s` }} />
+          <i style={{ animationDelay: `${(r * 0.17) % 2}s` }} />
+          <span />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const WALKERS = [
-  { v: 'mint',   size: 52, dur: 17, delay: 0,   left: '4%',  span: 62 },
-  { v: 'pink',   size: 44, dur: 23, delay: -9,  left: '30%', span: 55 },
-  { v: 'violet', size: 48, dur: 29, delay: -15, left: '10%', span: 70 },
+  { v: 'mint', size: 40, dur: 21, delay: -4, left: '2%', span: 70 },
+  { v: 'pink', size: 36, dur: 29, delay: -17, left: '20%', span: 58 },
 ];
 
 export const AlienBackground = React.memo(function AlienBackground() {
   return (
     <div className="atu-bg" aria-hidden="true">
-      <div className="atu-glow" />
-      {SPARKS.map(([x, y, k], i) => (
-        <i key={i} className={`atu-spark ${k}`} style={{ left: `${x}%`, top: `${y}%`, animationDelay: `${(i * 0.37) % 4}s` }} />
+      <div className="atu-wall" />
+      {[14, 50, 86].map((x) => (
+        <div key={x} className="atu-lamp" style={{ left: `${x}%` }} />
       ))}
 
-      {/* flying saucer + a smaller one far away */}
-      <div className="atu-ufo-lane">
-        <UFO className="atu-ufo-main" size={112} />
-      </div>
-      <div className="atu-ufo-lane far">
-        <UFO className="atu-ufo-main" size={58} beam={false} />
+      {/* the word SNAPSA, always visible */}
+      <div className="atu-sign">
+        <div className="atu-sign-word">SNAPSA</div>
+        <div className="atu-sign-sub"><span />ALIEN INTELLIGENCE LAB<span /></div>
       </div>
 
-      {/* neon holo floor */}
+      {/* machinery on the back wall */}
+      <Rack className="left" />
+      <Rack className="right" leds={7} />
+      <div className="atu-bench">
+        <Monitor className="m1"><CodeScreen /></Monitor>
+        <HoloMind />
+        <Monitor className="m2"><WaveScreen /></Monitor>
+      </div>
+      <div className="atu-desk" />
+
+      {/* floor */}
       <div className="atu-floor"><div className="atu-grid" /></div>
       <div className="atu-horizon" />
 
       {/* crew */}
       <div className="atu-crew">
+        <div className="atu-spot s1"><Alien variant="amber" pose="working" size={40} goggles /></div>
+        <div className="atu-spot s2"><Alien variant="cyan" pose="waving" size={38} /></div>
+        <div className="atu-spot s3"><Alien variant="violet" pose="working" size={40} goggles /></div>
         {WALKERS.map((w, i) => (
-          <div
-            key={i}
-            className="atu-walker"
-            style={{ left: w.left, '--span': `${w.span}vw`, '--dur': `${w.dur}s`, animationDelay: `${w.delay}s` }}
-          >
+          <div key={i} className="atu-walker" style={{ left: w.left, '--span': `${w.span}vw`, '--dur': `${w.dur}s`, animationDelay: `${w.delay}s` }}>
             <div className="atu-flip" style={{ animationDelay: `${w.delay}s` }}>
               <Alien variant={w.v} pose="walking" size={w.size} />
             </div>
           </div>
         ))}
-        <div className="atu-station">
-          <Alien variant="cyan" pose="waving" size={46} />
-        </div>
-        <div className="atu-station two">
-          <Alien variant="amber" pose="working" size={42} />
-          <div className="atu-console"><b /><b /><b /></div>
-        </div>
       </div>
     </div>
   );
