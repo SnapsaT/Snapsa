@@ -1,0 +1,206 @@
+/* SNAPSA Alien Intelligence Lab — neon-purple lab background (no planets / galaxy) */
+
+.atu-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #07030f;
+  --atu-nav: 100px;                          /* crew stands just above the bottom nav */
+  --atu-floor: calc(var(--atu-nav) + 56px);  /* where the floor meets the back wall */
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+@keyframes twinkle { 0%, 100% { opacity: 0.2; } 50% { opacity: 0.8; } }
+@keyframes atu-blink { from { opacity: 0.3; } to { opacity: 1; } }
+
+/* ---- back wall ---- */
+.atu-wall {
+  position: absolute; left: 0; right: 0; top: 0; bottom: var(--atu-floor);
+  background:
+    repeating-linear-gradient(90deg, rgba(180, 76, 255, 0.07) 0 1px, transparent 1px 70px),
+    repeating-linear-gradient(0deg, rgba(180, 76, 255, 0.05) 0 1px, transparent 1px 70px),
+    linear-gradient(180deg, #1c0a36 0%, #0f0722 55%, #07030f 100%);
+}
+.atu-lamp {
+  position: absolute; top: 0; width: 46vw; max-width: 240px; height: 34%;
+  transform: translateX(-50%);
+  background: conic-gradient(from 180deg at 50% 0%, transparent 150deg, rgba(180, 120, 255, 0.16) 180deg, transparent 210deg);
+  animation: atu-lamp 6s ease-in-out infinite alternate;
+}
+.atu-lamp:nth-of-type(2) { animation-delay: -2s; }
+@keyframes atu-lamp { from { opacity: 0.55; } to { opacity: 1; } }
+
+/* ---- SNAPSA sign ---- */
+.atu-sign {
+  position: absolute; left: 0; right: 0; top: 16%;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  opacity: 0.95;
+}
+.atu-sign-word {
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-weight: 900;
+  font-size: clamp(44px, 17vw, 96px);
+  line-height: 1;
+  letter-spacing: 0.1em;
+  padding-left: 0.1em;
+  color: #fff4fb;
+  text-shadow:
+    0 0 6px #fff,
+    0 0 16px #ff2d95,
+    0 0 34px #ff2d95,
+    0 0 62px #b44cff,
+    0 0 100px #7c3aed;
+  animation: atu-flicker 7s infinite;
+}
+@keyframes atu-flicker {
+  0%, 18%, 22%, 62%, 66%, 100% { opacity: 1; }
+  20%, 64% { opacity: 0.72; }
+}
+.atu-sign-sub {
+  display: flex; align-items: center; gap: 10px;
+  font-size: clamp(9px, 2.9vw, 14px); font-weight: 800; letter-spacing: 0.32em;
+  color: #7cecff; text-shadow: 0 0 10px #22e4ff;
+  white-space: nowrap;
+}
+.atu-sign-sub span { display: block; width: 8vw; max-width: 44px; height: 1px; background: linear-gradient(90deg, transparent, #22e4ff); }
+.atu-sign-sub span:last-child { background: linear-gradient(270deg, transparent, #22e4ff); }
+
+/* ---- server racks ---- */
+.atu-rack {
+  position: absolute; bottom: var(--atu-floor);
+  width: 12vw; max-width: 64px; height: 44vw; max-height: 230px;
+  padding: 6px 5px; box-sizing: border-box;
+  border: 1px solid rgba(180, 76, 255, 0.55); border-radius: 6px;
+  background: linear-gradient(180deg, #24104a, #0d0620);
+  box-shadow: 0 0 22px rgba(180, 76, 255, 0.3), inset 0 0 12px rgba(0, 0, 0, 0.6);
+  display: flex; flex-direction: column; justify-content: space-evenly;
+}
+.atu-rack.left { left: 3%; }
+.atu-rack.right { right: 3%; height: 36vw; max-height: 190px; }
+.atu-rack-row { display: flex; align-items: center; gap: 3px; height: 8px; }
+.atu-rack-row i { width: 4px; height: 4px; border-radius: 50%; background: #22e4ff; box-shadow: 0 0 5px #22e4ff; animation: atu-blink 1.2s ease-in-out infinite alternate; }
+.atu-rack-row i:nth-child(2) { background: #ff2d95; box-shadow: 0 0 5px #ff2d95; }
+.atu-rack-row i:nth-child(3) { background: #7cf5c9; box-shadow: 0 0 5px #7cf5c9; }
+.atu-rack-row span { flex: 1; height: 2px; background: rgba(180, 76, 255, 0.5); border-radius: 1px; }
+
+/* ---- the bench: monitors + holo mind ---- */
+.atu-bench {
+  position: absolute; left: 19%; right: 19%; bottom: var(--atu-floor);
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 2%;
+}
+.atu-mon { width: 31%; display: flex; flex-direction: column; align-items: center; }
+.atu-mon-frame {
+  width: 100%; aspect-ratio: 16 / 11; box-sizing: border-box;
+  border: 2px solid #4a2f86; border-radius: 7px; background: #060212; padding: 3px;
+  box-shadow: 0 0 20px rgba(34, 228, 255, 0.4), inset 0 0 10px rgba(34, 228, 255, 0.25);
+}
+.atu-mon-neck { width: 8%; height: 7px; background: #2b1763; }
+.atu-mon-foot { width: 46%; height: 4px; border-radius: 3px; background: #4a2f86; }
+
+.atu-screen { width: 100%; height: 100%; overflow: hidden; position: relative; border-radius: 4px; background: linear-gradient(180deg, rgba(34,228,255,0.1), rgba(255,45,149,0.06)); }
+.atu-screen-title {
+  position: absolute; top: 2px; left: 4px; right: 4px; z-index: 2; display: flex; align-items: center; gap: 3px;
+  font-size: 5.5px; font-weight: 800; letter-spacing: 0.12em; color: #7cecff; background: #060212;
+}
+.atu-screen-title i { width: 4px; height: 4px; border-radius: 50%; background: #ff2d95; animation: atu-blink 0.8s infinite alternate; }
+.atu-code { position: absolute; top: 12px; left: 4px; right: 4px; display: flex; flex-direction: column; gap: 3px; animation: atu-scroll 9s linear infinite; }
+.atu-code b { display: block; height: 3px; border-radius: 2px; opacity: 0.85; }
+@keyframes atu-scroll { from { transform: translateY(0); } to { transform: translateY(-50%); } }
+.atu-wave { position: absolute; top: 12px; left: 0; width: 100%; height: 48%; }
+.atu-wave-a, .atu-wave-b { animation: atu-wave 2.4s linear infinite; }
+.atu-wave-b { animation-duration: 3.1s; animation-direction: reverse; }
+@keyframes atu-wave { from { transform: translateX(0); } to { transform: translateX(-24px); } }
+.atu-eq { position: absolute; left: 4px; right: 4px; bottom: 3px; height: 30%; display: flex; align-items: flex-end; gap: 3px; }
+.atu-eq b { flex: 1; height: 100%; border-radius: 1px; background: linear-gradient(0deg, #ff2d95, #22e4ff); transform-origin: bottom; animation: atu-eq 0.9s ease-in-out infinite alternate; }
+@keyframes atu-eq { from { transform: scaleY(0.15); } to { transform: scaleY(1); } }
+
+.atu-holo { position: relative; width: 31%; aspect-ratio: 1; display: flex; flex-direction: column; align-items: center; margin-bottom: 6px; }
+.atu-holo svg { width: 100%; height: 100%; filter: drop-shadow(0 0 7px rgba(34, 228, 255, 0.7)); animation: atu-hover 3.6s ease-in-out infinite; }
+.atu-holo-hex { animation: atu-blink 2.2s ease-in-out infinite alternate; }
+.atu-holo-line { animation: atu-blink 1.6s ease-in-out infinite alternate; }
+.atu-holo-node { animation: atu-pulse 1.4s ease-in-out infinite alternate; transform-box: fill-box; transform-origin: center; }
+@keyframes atu-pulse { from { opacity: 0.4; transform: scale(0.8); } to { opacity: 1; transform: scale(1.25); } }
+.atu-holo-label { position: absolute; top: 4%; left: 0; right: 0; text-align: center; font-size: 8px; font-weight: 900; letter-spacing: 0.3em; color: #ff8fd0; text-shadow: 0 0 8px #ff2d95; }
+.atu-holo-base { position: absolute; bottom: -4px; width: 62%; height: 7px; border-radius: 50%; background: radial-gradient(ellipse, rgba(34, 228, 255, 0.9), rgba(180, 76, 255, 0.2) 70%, transparent); }
+@keyframes atu-hover { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+
+.atu-desk {
+  position: absolute; left: 3%; right: 3%; bottom: calc(var(--atu-floor) - 12px); height: 18px;
+  border-radius: 6px; border-top: 2px solid rgba(34, 228, 255, 0.8);
+  background: linear-gradient(180deg, #3a2175, #150b32);
+  box-shadow: 0 0 22px rgba(34, 228, 255, 0.28), 0 10px 20px rgba(0, 0, 0, 0.6);
+}
+
+/* ---- neon holo floor ---- */
+.atu-floor {
+  position: absolute; left: -30%; right: -30%; bottom: 0; height: var(--atu-floor);
+  perspective: 260px; overflow: hidden;
+  background: linear-gradient(0deg, rgba(255, 45, 149, 0.14), transparent 80%);
+  -webkit-mask-image: linear-gradient(to top, #000 15%, rgba(0,0,0,0.5) 95%);
+          mask-image: linear-gradient(to top, #000 15%, rgba(0,0,0,0.5) 95%);
+}
+.atu-grid {
+  position: absolute; left: 0; right: 0; bottom: -10%; height: 260%;
+  background:
+    linear-gradient(rgba(180, 76, 255, 0.55) 1px, transparent 1px) 0 0 / 52px 52px,
+    linear-gradient(90deg, rgba(180, 76, 255, 0.55) 1px, transparent 1px) 0 0 / 52px 52px;
+  transform-origin: 50% 100%;
+  transform: rotateX(62deg);
+  animation: atu-grid 2.8s linear infinite;
+}
+@keyframes atu-grid { from { transform: rotateX(62deg) translateY(0); } to { transform: rotateX(62deg) translateY(52px); } }
+.atu-horizon {
+  position: absolute; left: 0; right: 0; bottom: var(--atu-floor); height: 2px;
+  background: linear-gradient(90deg, transparent, #ff2d95, #22e4ff, transparent);
+  box-shadow: 0 0 14px rgba(255, 45, 149, 0.6);
+}
+
+/* ---- crew ---- */
+.atu-crew { position: absolute; left: 0; right: 0; bottom: var(--atu-nav); height: 0; }
+.atu-spot { position: absolute; bottom: 4px; }
+.atu-spot.s1 { left: 20%; }
+.atu-spot.s2 { left: 49%; transform: translateX(-50%); }
+.atu-spot.s3 { right: 19%; }
+.atu-walker { position: absolute; bottom: -6px; animation: atu-patrol var(--dur, 20s) ease-in-out infinite alternate; }
+@keyframes atu-patrol { from { transform: translateX(0); } to { transform: translateX(var(--span, 60vw)); } }
+.atu-flip { animation: atu-flip calc(var(--dur, 20s) * 2) steps(1, end) infinite; }
+@keyframes atu-flip { 0% { transform: scaleX(1); } 50% { transform: scaleX(-1); } }
+
+/* ---- alien animation ---- */
+.atu-alien { display: block; overflow: visible; filter: drop-shadow(0 0 8px rgba(180, 76, 255, 0.35)); }
+.atu-alien .atu-bob { animation: atu-idle 2.8s ease-in-out infinite; }
+.atu-alien .atu-eyes { transform-origin: 40px 42px; animation: atu-eyeblink 5s infinite; }
+.atu-alien .atu-bulb { animation: atu-blink 1.3s ease-in-out infinite alternate; }
+.atu-alien .atu-bulb.b { animation-delay: -0.6s; }
+.atu-alien .atu-head { transform-origin: 40px 66px; animation: atu-nod 4.2s ease-in-out infinite; }
+
+.atu-alien .atu-leg.l { transform-origin: 32.5px 100px; }
+.atu-alien .atu-leg.r { transform-origin: 47.5px 100px; }
+.atu-alien .atu-arm.l { transform-origin: 20.7px 73px; transform: rotate(10deg); }
+.atu-alien .atu-arm.r { transform-origin: 59.3px 73px; transform: rotate(-10deg); }
+
+.atu-alien.walking .atu-bob { animation: atu-step-bob 0.5s ease-in-out infinite; }
+.atu-alien.walking .atu-leg.l { animation: atu-leg 0.5s ease-in-out infinite alternate; }
+.atu-alien.walking .atu-leg.r { animation: atu-leg 0.5s ease-in-out infinite alternate-reverse; }
+.atu-alien.walking .atu-arm.l { animation: atu-swing 0.5s ease-in-out infinite alternate-reverse; }
+.atu-alien.walking .atu-arm.r { animation: atu-swing 0.5s ease-in-out infinite alternate; }
+
+.atu-alien.waving .atu-arm.r { transform: rotate(-150deg); animation: atu-wave 0.55s ease-in-out infinite alternate; }
+
+.atu-alien.working .atu-arm.l { animation: atu-type 0.4s ease-in-out infinite alternate; }
+.atu-alien.working .atu-arm.r { animation: atu-type 0.4s ease-in-out infinite alternate-reverse; }
+
+@keyframes atu-idle      { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
+@keyframes atu-step-bob  { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes atu-nod       { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(2.5deg); } }
+@keyframes atu-leg       { from { transform: rotate(24deg); } to { transform: rotate(-24deg); } }
+@keyframes atu-swing     { from { transform: rotate(32deg); } to { transform: rotate(-26deg); } }
+@keyframes atu-wave      { from { transform: rotate(-158deg); } to { transform: rotate(-124deg); } }
+@keyframes atu-type      { from { transform: rotate(40deg) translateY(0); } to { transform: rotate(52deg) translateY(2px); } }
+@keyframes atu-eyeblink  { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.08); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .atu-bg *, .atu-bg *::before, .atu-bg *::after { animation: none !important; }
+}
