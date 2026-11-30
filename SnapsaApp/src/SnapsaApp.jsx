@@ -17446,13 +17446,13 @@ const BottomNav = ({
 
   const navArt = (n) => ({ size = 25, strokeWidth }) => <ArtIcon name={n} size={Math.round(size*1.4)} active={strokeWidth > 2} />;
   const tabs = [
-    { id: 'feed', icon: navArt('home'), label: t('nav.home') },
-    { id: 'discover', icon: navArt('compass'), label: t('nav.discover') },
-    { id: 'music', icon: navArt('music'), label: t('nav.music') },
+    { id: 'feed', icon: navArt('nav_home'), label: t('nav.home') },
+    { id: 'discover', icon: navArt('nav_compass'), label: t('nav.discover') },
+    { id: 'music', icon: navArt('nav_music'), label: t('nav.music') },
     { id: 'create', icon: Plus, label: '' },
-    { id: 'notifications', icon: navArt('bell'), label: t('nav.alerts'), badge: unreadNotifCount },
-    { id: 'inbox', icon: navArt('chat_blue'), label: t('nav.messages'), badge: unreadMsgCount },
-    { id: 'profile', icon: navArt('profile'), label: t('nav.me') },
+    { id: 'notifications', icon: navArt('nav_bell'), label: t('nav.alerts'), badge: unreadNotifCount },
+    { id: 'inbox', icon: navArt('nav_chat'), label: t('nav.messages'), badge: unreadMsgCount },
+    { id: 'profile', icon: navArt('nav_profile'), label: t('nav.me') },
   ];
 
   return (

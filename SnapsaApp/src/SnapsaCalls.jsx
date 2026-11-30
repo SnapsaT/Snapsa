@@ -41,7 +41,7 @@ export function SnapsaVoiceCall({ background = callBgUrl, avatar, name, status =
         </div>
         <h2 className="voice-name">{name}</h2>
         <p className="voice-status">{connected ? duration : status}</p>
-        <div className={`voice-wave ${connected || incoming || status.startsWith('Calling') ? 'playing' : ''}`}>
+        <div className={`voice-wave ${connected || incoming || status.startsWith('Calling') || status.startsWith('Ringing') ? 'playing' : ''}`}>
           {bars.map((b, i) => <span key={i} style={{ '--bar': b.bar, '--delay': b.delay }} />)}
         </div>
       </div>
@@ -97,7 +97,7 @@ export function SnapsaVideoCall({ name, remoteStream, localStream, duration = '0
   );
 }
 
-/* Picks the right screen. `call` = { video, status:'incoming'|'ringing'|'connecting'|'active'|'ended', peerName, avatar, note } */
+/* Picks the right screen. `call` = { video, status:'incoming'|'calling'|'ringing'|'connecting'|'active'|'ended', peerName, avatar, note } */
 export default function SnapsaCallScreen({ call, secs, muted, camOff, speaker, localStream, remoteStream, onMute, onCamera, onSpeaker, onEnd, onAnswer, onDecline }) {
   const audioRef = useRef(null);
   useEffect(() => { const el = audioRef.current; if (el && remoteStream && el.srcObject !== remoteStream) { el.srcObject = remoteStream; el.play?.().catch(() => {}); } }, [remoteStream]);
@@ -107,7 +107,7 @@ export default function SnapsaCallScreen({ call, secs, muted, camOff, speaker, l
   const mm = `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
   const showFrame = call.video && (active || call.status === 'connecting');
   const status = call.status === 'incoming' ? `Incoming ${call.video ? 'video' : 'voice'} call`
-    : call.status === 'ringing' ? 'Calling…'
+    : call.status === 'ringing' ? 'Ringing…'
     : call.status === 'connecting' ? 'Connecting…'
     : call.status === 'ended' ? (call.note || 'Call ended') : 'Calling…';
 

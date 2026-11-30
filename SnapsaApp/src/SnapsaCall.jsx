@@ -158,7 +158,7 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast }) {
 
   const startCall = useCallback(async ({ userId, name, video, avatar }) => {
     if (callRef.current) { showToast?.('You are already in a call', 'info'); return; }
-    const c = { id: newId(), peerId: String(userId), peerName: name || 'Snapsa user', avatar: avatar || '', video: !!video, dir: 'out', status: 'ringing' };
+    const c = { id: newId(), peerId: String(userId), peerName: name || 'Snapsa user', avatar: avatar || '', video: !!video, dir: 'out', status: 'calling' };
     callRef.current = c; setCall({ ...c, note: '' });
     startRingback();
     // No connection: it still rings for 10 s, then ends and the attempt is sent as soon as you are back online
@@ -216,6 +216,8 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast }) {
         const inc = { id: m.callId, peerId: String(m.from), peerName: m.fromName || 'Snapsa user', avatar: m.fromAvatar || '', video: m.callType === 'video', dir: 'in', status: 'incoming' };
         callRef.current = inc; offerSdp.current = m.sdp; pendingIce.current = [];
         setCall({ ...inc, note: '' });
+        // tell the caller this phone is ringing, so their screen changes from Calling to Ringing
+        post(inc.peerId, inc.id, 'ringing', {}, m.callType);
         nativeRing(true).then(ok => {
           if (ok && callRef.current?.id === inc.id) { nativeRinging.current = true; return; }
           if (callRef.current?.id !== inc.id) { nativeRing(false); return; }
@@ -226,7 +228,9 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast }) {
         return;
       }
       if (!c || c.id !== m.callId) return;
-      if (m.signal === 'answer' && pcRef.current) {
+      if (m.signal === 'ringing') {
+        setCall(cc => (cc && cc.dir === 'out' && cc.status === 'calling' ? { ...cc, status: 'ringing' } : cc));
+      } else if (m.signal === 'answer' && pcRef.current) {
         try {
           await pcRef.current.setRemoteDescription({ type: 'answer', sdp: m.sdp });
           for (const cand of pendingIce.current) { try { await pcRef.current.addIceCandidate(cand); } catch {} }
