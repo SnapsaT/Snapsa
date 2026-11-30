@@ -9094,7 +9094,7 @@ app.post('/snapsa/call/signal', snapAuth, callSignalLimiter, async (req, res) =>
     const callId = String(req.body.callId || '').slice(0, 64);
     const callType = req.body.callType === 'video' ? 'video' : 'audio';
     if (!/^[a-f0-9]{24}$/i.test(to) || to === me) return res.status(400).json({ error: 'Invalid recipient' });
-    if (!['offer', 'answer', 'ice', 'decline', 'end', 'busy'].includes(type) || !callId) return res.status(400).json({ error: 'Invalid signal' });
+    if (!['offer', 'answer', 'ice', 'decline', 'end', 'busy', 'ringing'].includes(type) || !callId) return res.status(400).json({ error: 'Invalid signal' });
     const sdp = typeof req.body.sdp === 'string' ? req.body.sdp.slice(0, 20000) : undefined;
     const candidate = req.body.candidate && typeof req.body.candidate === 'object' ? {
       candidate: String(req.body.candidate.candidate || '').slice(0, 600),
@@ -9139,6 +9139,8 @@ app.post('/snapsa/call/signal', snapAuth, callSignalLimiter, async (req, res) =>
         data: { type: 'incoming_call', callId, senderId: me, callType },
         channelId: 'snapsa_calls_v2', ttlMs: PENDING_CALL_MS,
       });
+      // the callee's phone is being rung by the push, so the caller's screen can show Ringing
+      deliverToSnapUser(me, { type: 'call_signal', signal: 'ringing', callId, callType, from: to });
       return res.json({ success: true, delivered: false, queued: true });
     }
     const p = pendingCalls.get(to);
