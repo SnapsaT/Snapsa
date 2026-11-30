@@ -61,6 +61,7 @@ import './SnapsaModals.css';
 import './SnapsaCyber.css';
 import './SnapsaNeon.css';
 import { AlienBackground } from './AlienUniverse';
+import { Emo, ArtIcon } from './SnapsaIcons';
 
 
 // ─── Language / i18n ─────────────────────────────────────────────────
@@ -573,7 +574,7 @@ const getSnapToken = () =>
   null;
 
 // The Snapsa coin artwork (public/SnapsaCoin.png), used everywhere the coin shows.
-const SnapCoin = ({ size = 16, style }) => <img src="/SnapsaCoin.png" alt="" aria-hidden="true" style={{ width:size, height:size, objectFit:'contain', display:'inline-block', verticalAlign:'-0.15em', ...style }}/>;
+const SnapCoin = ({ size = 16, style }) => <Emo name="coin" size={size} style={{ verticalAlign:'-0.15em', ...style }} />;
 
 // Shown while the feed loads, so there is always something to watch: the SNAPSA ad.
 // The SNAPSA ad with sound, like any other video. Phones only allow sound after a
@@ -2799,7 +2800,7 @@ const NotificationsScreen = ({ onBack, showToast, onOpenProfile }) => {
               border: on ? '1px solid rgba(255,138,216,.9)' : '1px solid rgba(180,76,255,.3)',
               boxShadow: on ? '0 0 16px rgba(180,76,255,.7)' : 'none',
             }}>
-              <span>{f.emoji}</span>{f.label}{f.id === 'all' || on ? ` (${c})` : ''}
+              <Emo e={f.emoji} size={16} style={{ marginRight:5 }} />{f.label}{f.id === 'all' || on ? ` (${c})` : ''}
             </button>
           );
         })}
@@ -4383,7 +4384,7 @@ return (
                 return (
                   <div style={{ display:'flex', flexDirection:'column', gap:14, flex:1 }}>
                     <div style={{ textAlign:'center', padding:'14px 0 4px' }}>
-                      <span style={{ fontSize:40 }}>🪙</span>
+                      <Emo name="coin" size={44} />
                       <p style={{ color:'white', fontWeight:700, fontSize:15, margin:'6px 0 2px' }}>Send coins to @{giftingVideo.authorName}</p>
                       <p style={{ color:S.gray, fontSize:12, margin:0 }}>Your balance: <strong style={{ color:'white' }}>{fmt(coinBalance)}</strong> coins</p>
                     </div>
@@ -4406,7 +4407,7 @@ return (
                           const d = await res.json().catch(() => ({}));
                           if (res.ok) {
                             if (d.newBalance != null) setCoinBalance(d.newBalance);
-                            showToast?.(`🪙 Sent ${fmt(amt)} coins to @${giftingVideo.authorName}`, 'success');
+                            showToast?.(`Sent ${fmt(amt)} coins to @${giftingVideo.authorName}`, 'success');
                             setCoinAmount('');
                             setGiftingVideo(null); setSelectedGift(null); setGiftQty(1);
                           } else showToast?.(d.error || 'Could not send coins', 'error');
@@ -4430,7 +4431,7 @@ return (
                       <span style={{ position:'absolute', top:4, right:4, background: owned>0 ? S.pink : 'rgba(255,255,255,0.12)', color:'white', fontSize:9, fontWeight:800, borderRadius:999, padding:'1px 6px' }}>
                         ×{owned}
                       </span>
-                      <span style={{ fontSize:26 }}>{g.icon}</span>
+                      <Emo e={g.icon} size={30} />
                       <span style={{ color:'white', fontSize:11, fontWeight:700 }}>{g.name}</span>
                       <span style={{ color:S.gray, fontSize:10 }}>{g.coins} coins to buy</span>
                     </button>
@@ -4438,7 +4439,7 @@ return (
                               })}
                 <button onClick={() => { setSelectedGift({ id:'__coins' }); setCoinAmount(''); }}
                   style={{ position:'relative', display:'flex', flexDirection:'column', alignItems:'center', gap:4, background:'rgba(255,255,255,0.05)', border:`1px solid ${S.pink}`, borderRadius:12, padding:'10px 6px', cursor:'pointer' }}>
-                  <span style={{ fontSize:26 }}>🪙</span>
+                  <Emo name="coin" size={30} />
                   <span style={{ color:'white', fontSize:11, fontWeight:700 }}>Send coins</span>
                   <span style={{ color:S.gray, fontSize:10 }}>to @{giftingVideo.authorName}</span>
                 </button>
@@ -4456,7 +4457,7 @@ return (
                 return (
                   <div style={{ display:'flex', flexDirection:'column', gap:16, flex:1 }}>
                     <div style={{ display:'flex', flexDirection:'column', alignItems:'center', gap:8, padding:'20px 0' }}>
-                      <span style={{ fontSize:48 }}>{selectedGift.icon}</span>
+                      <Emo e={selectedGift.icon} size={56} />
                       <span style={{ color:'white', fontWeight:700, fontSize:15 }}>{selectedGift.name}</span>
                       <div style={{ display:'flex', alignItems:'center', gap:18 }}>
                         <button onClick={()=>setGiftQty(q=>Math.max(1,q-1))}
@@ -4516,7 +4517,7 @@ return (
                           });
                           const d = await res.json();
                           if (res.ok) {
-                            showToast?.(`Sent to @${giftingVideo.authorName} ${selectedGift.icon}`, 'success');
+                            showToast?.(`Sent ${selectedGift.name} to @${giftingVideo.authorName}`, 'success');
                             setOwnedGifts(prev => ({ ...prev, [selectedGift.id]: d.remainingOwned != null ? d.remainingOwned : Math.max(0, (prev[selectedGift.id]||0) - giftQty) }));
                             setFeedVideos(prev => prev.map(v => v.id === giftingVideo.id
                               ? { ...v, giftScore:(v.giftScore||0)+selectedGift.weight*giftQty, topGifters: d.topGifters || v.topGifters }
@@ -12687,7 +12688,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
         setBalances(prev => ({ ...prev, coins: prev.coins + d.coinsBack }));
       }
 
-      showToast?.(`${convertingItem.icon} Converted ${qty} → +${d.coinsBack} coins`, 'success');
+      showToast?.(`Converted ${qty} ${convertingItem.name} → +${d.coinsBack} coins`, 'success');
       setConvertingItem(null);
       setConvertQty('1');
     } catch {
@@ -12720,7 +12721,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || `Purchase failed (${res.status})`);
-      showToast(`${item.icon} ${qty}× ${item.name} added to your gift inventory!`, 'success');
+      showToast(`${qty}× ${item.name} added to your gift inventory!`, 'success');
       setBuyNote(p => ({ ...p, [item.id]: { ok: true, text: `✓ ${qty}× ${item.name} added to your inventory` } }));
       if (d?.newBalance != null) setBalances(prev => ({ ...prev, coins: d.newBalance }));
       setFullInventory(prev => ({ ...prev, [item.id]: (prev[item.id] || 0) + qty }));
@@ -13094,7 +13095,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
               scheduledGifts.map((gift) => (
                 <div key={gift.id} className="p-4 bg-gray-50 rounded-xl border border-gray-200 flex justify-between items-center">
                   <div>
-                    <div className="text-2xl mb-1">{gift.giftIcon}</div>
+                    <div className="mb-1"><Emo e={gift.giftIcon} size={30} /></div>
                     <div className="font-bold text-gray-900">{gift.giftName}</div>
                     <div className="text-xs text-gray-500">To: {gift.creatorName}</div>
                     <div className="text-xs text-purple-600 mt-1">{gift.status === 'pending' ? '⏳ Pending next stream' : '✓ Delivered'}</div>
@@ -13192,7 +13193,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
                       color: storeTab === 'coins' ? 'white' : '#6b7280',
                     }}
                   >
-                    <span style={{ fontSize:22 }}><SnapCoin/></span>
+                    <SnapCoin size={26} />
                     <span style={{ fontSize:10, fontWeight:800 }}>Buy Coin</span>
                   </button>
                   <button
@@ -13204,7 +13205,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
                       color: storeTab === 'gifts' ? 'white' : '#6b7280',
                     }}
                   >
-                    <span style={{ fontSize:22 }}>🎁</span>
+                    <Emo name="gift" size={26} />
                     <span style={{ fontSize:10, fontWeight:800 }}>Gifts</span>
                   </button>
                 </div>
@@ -13326,7 +13327,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
             fontWeight:700, fontSize:12,
           }}
         >
-          <span>{cat.icon}</span> {cat.name}
+          <Emo e={cat.icon} size={15} style={{ marginRight:4 }} />{cat.name}
         </button>
       ))}
     </div>
@@ -13367,7 +13368,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
                 border:'none', cursor: owned>0 ? 'pointer' : 'default',
               }}
             >
-              ×{owned} owned{owned>0 ? ' ↴' : ''}
+              ×{owned} owned{owned>0 && <svg width="9" height="9" viewBox="0 0 12 12" style={{ marginLeft:4, verticalAlign:'-1px' }} aria-hidden="true"><path d="M2 4 L6 8 L10 4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
             </button>
 
             {convertingItem?.id === item.id && (
@@ -13377,7 +13378,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
               >
                 <p style={{ fontSize:12, fontWeight:700, color:'#111', margin:'0 0 6px' }}>Convert to coins</p>
                 <p style={{ fontSize:11, color:'#6b7280', margin:'0 0 8px' }}>
-                  {item.icon} {item.name} → {Math.floor(item.coins * GIFT_TO_COIN_REFUND_RATE)} coins each
+                  <Emo e={item.icon} size={14} /> {item.name} → {Math.floor(item.coins * GIFT_TO_COIN_REFUND_RATE)} coins each
                 </p>
                 <input
                   type="number" min={1} max={owned} value={convertQty}
@@ -13394,7 +13395,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
             )}
             {/* Header row */}
             <div className="flex items-start gap-3 mb-3">
-              <span style={{ fontSize:36 }}>{item.icon}</span>
+              <Emo e={item.icon} size={44} style={{ marginTop:2 }} />
               <div style={{ flex:1 }}>
                 <div style={{ display:'flex', alignItems:'center', gap:6, flexWrap:'wrap', marginBottom:2 }}>
                   <span style={{ fontWeight:700, fontSize:15, color:'#111' }}>{item.name}</span>
@@ -13414,18 +13415,18 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
                     background: `${catInfo?.color || S.gray}22`,
                     color: catInfo?.color || S.gray,
                   }}>
-                    {catInfo?.icon} {catInfo?.name}
+                    <Emo e={catInfo?.icon} size={11} style={{ marginRight:3 }} />{catInfo?.name}
                   </span>
                 </div>
 
                 {/* Special effect tags */}
                 <div style={{ display:'flex', flexWrap:'wrap', gap:4, marginBottom:4 }}>
-                  {item.fullscreen   && <span style={{ fontSize:9, background:'rgba(251,191,36,0.2)', color:'#d97706', padding:'1px 5px', borderRadius:4, fontWeight:600 }}>⚡ Fullscreen</span>}
-                  {item.screenLock   && <span style={{ fontSize:9, background:'rgba(139,92,246,0.2)', color:'#7c3aed', padding:'1px 5px', borderRadius:4, fontWeight:600 }}>⏱ {item.screenLock}s lock</span>}
-                  {item.globalNotify && <span style={{ fontSize:9, background:'rgba(239,68,68,0.2)', color:'#dc2626', padding:'1px 5px', borderRadius:4, fontWeight:600 }}>📢 Global</span>}
-                  {item.screenRumble && <span style={{ fontSize:9, background:'rgba(59,130,246,0.2)', color:'#2563eb', padding:'1px 5px', borderRadius:4, fontWeight:600 }}>📳 Rumble</span>}
-                  {item.mystery      && <span style={{ fontSize:9, background:'rgba(236,72,153,0.2)', color:'#db2777', padding:'1px 5px', borderRadius:4, fontWeight:600 }}>❓ Mystery</span>}
-                  {item.region       && <span style={{ fontSize:9, background:'rgba(16,185,129,0.2)', color:'#059669', padding:'1px 5px', borderRadius:4, fontWeight:600 }}>🌍 {item.region.toUpperCase()}</span>}
+                  {item.fullscreen   && <span style={{ fontSize:9, background:'rgba(251,191,36,0.2)', color:'#d97706', padding:'1px 5px', borderRadius:4, fontWeight:600 }}><Emo name="bolt" size={11} /> Fullscreen</span>}
+                  {item.screenLock   && <span style={{ fontSize:9, background:'rgba(139,92,246,0.2)', color:'#7c3aed', padding:'1px 5px', borderRadius:4, fontWeight:600 }}><Emo name="timer" size={11} /> {item.screenLock}s lock</span>}
+                  {item.globalNotify && <span style={{ fontSize:9, background:'rgba(239,68,68,0.2)', color:'#dc2626', padding:'1px 5px', borderRadius:4, fontWeight:600 }}><Emo name="megaphone" size={11} /> Global</span>}
+                  {item.screenRumble && <span style={{ fontSize:9, background:'rgba(59,130,246,0.2)', color:'#2563eb', padding:'1px 5px', borderRadius:4, fontWeight:600 }}><Emo name="vibrate" size={11} /> Rumble</span>}
+                  {item.mystery      && <span style={{ fontSize:9, background:'rgba(236,72,153,0.2)', color:'#db2777', padding:'1px 5px', borderRadius:4, fontWeight:600 }}><Emo name="question" size={11} /> Mystery</span>}
+                  {item.region       && <span style={{ fontSize:9, background:'rgba(16,185,129,0.2)', color:'#059669', padding:'1px 5px', borderRadius:4, fontWeight:600 }}><Emo name="globe" size={11} /> {item.region.toUpperCase()}</span>}
                 </div>
 
                 <div style={{ display:'flex', alignItems:'baseline', gap:6 }}>
@@ -13664,7 +13665,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
                       const owned = legacyKey ? (balances[legacyKey] || 0) : (fullInventory[g.id] || 0);
                       return (
                         <option key={g.id} value={g.id}>
-                          {g.icon} {g.name} ({g.cost} coins) - You have: {owned}
+                          {g.name} ({g.cost} coins) - You have: {owned}
                         </option>
                       );
                     })}
@@ -13770,7 +13771,7 @@ const GiftCatalogueTabContent = ({ showToast, api, useAuth }) => {
               color:'white', fontSize:12, fontWeight:700, cursor:'pointer',
             }}
           >
-            <span style={{ fontSize:14 }}>{cat.icon}</span>
+            <Emo e={cat.icon} size={16} />
             {cat.name}
           </button>
         ))}
@@ -13790,7 +13791,7 @@ const GiftCatalogueTabContent = ({ showToast, api, useAuth }) => {
           >
             {/* Icon */}
             <div style={{ width:48, height:48, borderRadius:12, background:'rgba(255,255,255,0.06)', display:'flex', alignItems:'center', justifyContent:'center', fontSize:24, flexShrink:0 }}>
-              {gift.icon}
+              <Emo e={gift.icon} size={32} />
             </div>
 
             {/* Info */}
@@ -13806,11 +13807,11 @@ const GiftCatalogueTabContent = ({ showToast, api, useAuth }) => {
               {/* Tags */}
               <div style={{ display:'flex', flexWrap:'wrap', gap:4 }}>
                 <span style={{ fontSize:10, color:'#FFD700', fontWeight:600 }}>+{gift.weight}x engagement</span>
-                {gift.region   && <span style={{ fontSize:10, color:'#10B981' }}>🌍 {gift.region}</span>}
-                {gift.screenLock   && <span style={{ fontSize:9, background:'rgba(139,92,246,0.3)', color:'#c4b5fd', padding:'1px 5px', borderRadius:4 }}>⏱ {gift.screenLock}s screen lock</span>}
-                {gift.globalNotify && <span style={{ fontSize:9, background:'rgba(239,68,68,0.3)', color:'#fca5a5', padding:'1px 5px', borderRadius:4 }}>📢 global notify</span>}
-                {gift.screenRumble && <span style={{ fontSize:9, background:'rgba(59,130,246,0.3)', color:'#93c5fd', padding:'1px 5px', borderRadius:4 }}>📳 rumble</span>}
-                {gift.mystery      && <span style={{ fontSize:9, background:'rgba(236,72,153,0.3)', color:'#f9a8d4', padding:'1px 5px', borderRadius:4 }}>❓ mystery value</span>}
+                {gift.region   && <span style={{ fontSize:10, color:'#10B981' }}><Emo name="globe" size={12} /> {gift.region}</span>}
+                {gift.screenLock   && <span style={{ fontSize:9, background:'rgba(139,92,246,0.3)', color:'#c4b5fd', padding:'1px 5px', borderRadius:4 }}><Emo name="timer" size={11} /> {gift.screenLock}s screen lock</span>}
+                {gift.globalNotify && <span style={{ fontSize:9, background:'rgba(239,68,68,0.3)', color:'#fca5a5', padding:'1px 5px', borderRadius:4 }}><Emo name="megaphone" size={11} /> global notify</span>}
+                {gift.screenRumble && <span style={{ fontSize:9, background:'rgba(59,130,246,0.3)', color:'#93c5fd', padding:'1px 5px', borderRadius:4 }}><Emo name="vibrate" size={11} /> rumble</span>}
+                {gift.mystery      && <span style={{ fontSize:9, background:'rgba(236,72,153,0.3)', color:'#f9a8d4', padding:'1px 5px', borderRadius:4 }}><Emo name="question" size={11} /> mystery value</span>}
               </div>
             </div>
 
@@ -14003,7 +14004,7 @@ const BadgesTabContent = ({ showToast, currentUser, wernTier }) => {
               style={{ display:'flex', alignItems:'center', gap:12, padding:'12px 14px', borderRadius:14, background:S.card, border:`1px solid ${S.border}` }}
             >
               <div style={{ width:42, height:42, borderRadius:'50%', background:`${lv.color}22`, border:`2px solid ${lv.color}`, display:'flex', alignItems:'center', justifyContent:'center', fontSize:20, flexShrink:0 }}>
-                {lv.icon}
+                <Emo e={lv.icon} size={26} />
               </div>
               <div style={{ flex:1 }}>
                 <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:2 }}>
@@ -17398,7 +17399,7 @@ const HomeTopBar = ({ ownAvatar }) => {
       {/* Right: Posts */}
       <button onClick={() => window.dispatchEvent(new CustomEvent('snapsa:openPosts'))} aria-label="Posts"
         style={{ position:'absolute', right:8, top:0, bottom:0, width:54, background:'none', border:'none', padding:0, display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:1, cursor:'pointer' }}>
-        <span style={{ fontSize:24, lineHeight:'30px', height:30 }}>📜</span>
+        <Emo name="scroll" size={26} style={{ height:30 }} />
         <span style={{ color:'#fff', fontSize:10, fontWeight:800 }}>Posts</span>
       </button>
     </div>
@@ -17443,14 +17444,15 @@ const BottomNav = ({
 }) => {
   const { t } = useLanguage();
 
+  const navArt = (n) => ({ size = 25, strokeWidth }) => <ArtIcon name={n} size={Math.round(size*1.4)} active={strokeWidth > 2} />;
   const tabs = [
-    { id: 'feed', icon: Home, label: t('nav.home') },
-    { id: 'discover', icon: Compass, label: t('nav.discover') },
-    { id: 'music', icon: Music2, label: t('nav.music') },
+    { id: 'feed', icon: navArt('home'), label: t('nav.home') },
+    { id: 'discover', icon: navArt('compass'), label: t('nav.discover') },
+    { id: 'music', icon: navArt('music'), label: t('nav.music') },
     { id: 'create', icon: Plus, label: '' },
-    { id: 'notifications', icon: Bell, label: t('nav.alerts'), badge: unreadNotifCount },
-    { id: 'inbox', icon: MessageCircle, label: t('nav.messages'), badge: unreadMsgCount },
-    { id: 'profile', icon: User, label: t('nav.me') },
+    { id: 'notifications', icon: navArt('bell'), label: t('nav.alerts'), badge: unreadNotifCount },
+    { id: 'inbox', icon: navArt('chat_blue'), label: t('nav.messages'), badge: unreadMsgCount },
+    { id: 'profile', icon: navArt('profile'), label: t('nav.me') },
   ];
 
   return (
