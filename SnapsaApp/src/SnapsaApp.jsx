@@ -246,7 +246,12 @@ const S = {
 
 
 // ─── Alien-universe background used on every non-video screen (no planets / galaxy) ──
-const CosmicBg = () => <AlienBackground />;
+const LabBackground = React.lazy(() => import('./LabBackground.jsx'));
+const CosmicBg = () => (
+  <React.Suspense fallback={<AlienBackground />}>
+    <LabBackground fallback={<AlienBackground />} />
+  </React.Suspense>
+);
 const fmt = n => {
   if (!n) return '0';
   if (n >= 1_000_000) return (n/1_000_000).toFixed(1)+'M';
