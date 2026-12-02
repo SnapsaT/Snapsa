@@ -6,7 +6,7 @@
 //   • shareNearby                     (send text/file over Bluetooth or Quick Share through the Android share sheet)
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Lock, Fingerprint, X, Flame, Image as ImageIcon, Camera, FileText, Bluetooth, Download, Music } from 'lucide-react';
+import { Lock, Fingerprint, X, Flame, Image as ImageIcon, Camera, FileText, Bluetooth, Download, Music, MapPin } from 'lucide-react';
 import { useScreenGuard } from './ScreenGuard';
 import { isChatLocked, setChatPin, verifyChatPin, removeChatLock, chatLockUsesBio, bioAvailable, bioVerify, PIN_MIN, PIN_MAX } from './ChatLock';
 
@@ -153,7 +153,7 @@ export function BurnBubble({ m, isOwn, snapFetch, mediaHref, showToast, onChange
     <div onClick={stop} onMouseDown={stop} onTouchStart={stop} onTouchEnd={stop} onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }}
       style={{ position: 'fixed', inset: 0, zIndex: 9000, background: 'rgba(0,0,0,.96)', display: 'flex', flexDirection: 'column', userSelect: 'none', WebkitUserSelect: 'none' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'calc(var(--sat, env(safe-area-inset-top, 0px)) + 14px) 16px 10px' }}>
-        <span style={{ color: '#fbbf24', fontWeight: 800 }}>🔥 Burns when you close this</span>
+        <span style={{ color: '#fbbf24', fontWeight: 800 }}>🔥 Burns When you close</span>
         <button onClick={close} aria-label="Close" style={{ background: 'rgba(255,255,255,.14)', border: 'none', borderRadius: '50%', padding: 10 }}><X size={20} style={{ color: 'white' }} /></button>
       </div>
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, overflow: 'auto' }}>
@@ -164,17 +164,16 @@ export function BurnBubble({ m, isOwn, snapFetch, mediaHref, showToast, onChange
         {content.type === 'file' && url && <a href={url} target="_blank" rel="noreferrer" style={{ color: 'white', background: 'rgba(255,255,255,.1)', padding: '14px 20px', borderRadius: 14, textDecoration: 'none' }}>📎 {content.fileName || 'File'} — tap to download</a>}
       </div>
       <div style={{ padding: '10px 16px calc(16px + env(safe-area-inset-bottom,0px))' }}>
-        <button onClick={close} style={{ width: '100%', padding: 15, borderRadius: 16, border: 'none', background: 'linear-gradient(135deg,#f59e0b,#dc2626)', color: 'white', fontWeight: 800, fontSize: 16 }}>Close &amp; burn</button>
       </div>
     </div>, document.body) : null;
 
   // while the viewer is open it always wins, even though the message is already marked burned on the server
   if (viewer) return <>{<span style={{ color: '#fbbf24', fontSize: 14, fontWeight: 700 }}>🔥 Opened…</span>}{viewer}</>;
   if (m.burned || closedHere) return <span style={{ color: '#fbbf24', fontSize: 14, fontWeight: 700 }}>🔥 {isOwn ? 'Opened and burned' : 'Burned'}</span>;
-  if (isOwn) return <span style={{ color: '#fbbf24', fontSize: 14, fontWeight: 700 }}>🔥 Burn message · waiting to be opened</span>;
+  if (isOwn) return <span style={{ color: '#fbbf24', fontSize: 14, fontWeight: 700 }}>🔥 Burn message</span>;
   return (
     <button onClick={open} disabled={opening} style={{ background: 'rgba(245,158,11,.14)', border: '1px dashed #f59e0b', borderRadius: 14, padding: '12px 16px', color: '#fbbf24', fontWeight: 800, cursor: 'pointer' }}>
-      🔥 {opening ? 'Opening…' : 'Burn after view — tap to open'}
+      🔥 {opening ? 'Opening…' : 'Burn after view'}
     </button>
   );
 }
@@ -215,7 +214,7 @@ export async function shareNearby({ text, file }) {
 }
 
 /* ───────────────────────── Attach sheet ───────────────────────── */
-export function AttachSheet({ open, onClose, onPick, onNearbyText, burn, setBurn }) {
+export function AttachSheet({ open, onClose, onPick, onNearbyText, burn, setBurn, onLocation }) {
   const photoRef = useRef(null), camRef = useRef(null), fileRef = useRef(null), audioRef = useRef(null), nearRef = useRef(null);
   if (!open) return null;
   const handle = (kind) => (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { onPick(f, kind); onClose(); } };
@@ -224,6 +223,7 @@ export function AttachSheet({ open, onClose, onPick, onNearbyText, burn, setBurn
     { l: 'Camera', I: Camera, g: 'linear-gradient(135deg,#ef4444,#f97316)', fn: () => camRef.current?.click() },
     { l: 'Files', I: FileText, g: 'linear-gradient(135deg,#f59e0b,#eab308)', fn: () => fileRef.current?.click() },
     { l: 'Songs', I: Music, g: 'linear-gradient(135deg,#10b981,#14b8a6)', fn: () => audioRef.current?.click() },
+    ...(onLocation ? [{ l: 'Location', I: MapPin, g: 'linear-gradient(135deg,#06b6d4,#3b82f6)', fn: () => { onClose(); onLocation(); } }] : []),
     ...(setBurn ? [{ l: burn ? 'Burn: ON' : 'Burn after read', I: Flame, g: burn ? 'linear-gradient(135deg,#f59e0b,#dc2626)' : 'linear-gradient(135deg,#78350f,#7f1d1d)', fn: () => { setBurn(!burn); } }] : []),
   ];
   return (

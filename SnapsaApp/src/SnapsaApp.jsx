@@ -36,6 +36,22 @@ import StoriesScreen from './StoriesScreen';
 import PostsScreen from './PostsScreen';
 import SnapsaSecurity from './SnapsaSecurity';
 import { useChatLock, ChatLockOverlay, BurnBubble, FileBubble, AttachSheet, shareNearby } from './ChatExtras';
+// Location sharing (and its 3D map) is one file that downloads only when a chat actually uses it
+const _snapsaLoc = () => import('./SnapsaLocation.jsx');
+const LocationSheet = React.lazy(() => _snapsaLoc().then(m => ({ default: m.LocationSheet })));
+const LocationBubble = React.lazy(() => _snapsaLoc().then(m => ({ default: m.LocationBubble })));
+const LocationViewer = React.lazy(() => _snapsaLoc().then(m => ({ default: m.LocationViewer })));
+const LiveShareBanner = React.lazy(() => _snapsaLoc().then(m => ({ default: m.LiveShareBanner })));
+const parseLoc = (t) => { try { const o = JSON.parse(t); return o && o.v === 1 ? o : null; } catch { return null; } };
+const LiveShareHost = ({ snapFetch }) => {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const h = (e) => setOn((e.detail?.count || 0) > 0);
+    window.addEventListener('snapsa:liveShares', h);
+    return () => window.removeEventListener('snapsa:liveShares', h);
+  }, []);
+  return on ? <React.Suspense fallback={null}><LiveShareBanner snapFetch={snapFetch}/></React.Suspense> : null;
+};
 import { STORY_FONTS } from './StoryShared';
 import { useScreenGuard } from './ScreenGuard';
 import SendToChatSheet from './VideoShareExtras';
@@ -246,12 +262,7 @@ const S = {
 
 
 // ─── Alien-universe background used on every non-video screen (no planets / galaxy) ──
-const LabBackground = React.lazy(() => import('./LabBackground.jsx'));
-const CosmicBg = () => (
-  <React.Suspense fallback={<AlienBackground />}>
-    <LabBackground fallback={<AlienBackground />} />
-  </React.Suspense>
-);
+const CosmicBg = () => <AlienBackground />;
 const fmt = n => {
   if (!n) return '0';
   if (n >= 1_000_000) return (n/1_000_000).toFixed(1)+'M';
@@ -352,7 +363,7 @@ const STORE_GIFT_ITEMS = STORE_GIFT_ITEMS_BASE.map(item => {
 });
 GIFT_TYPES_DATA.forEach(g => { if (STORE_SERVER_COINS[g.id] != null) g.cost = STORE_SERVER_COINS[g.id]; });
 const GIFT_LEGACY_KEY_MAP = { rose:'flowers', diamond:'diamonds', rocket:'rockets', crown:'crowns' };
-const GIFT_TO_COIN_REFUND_RATE = 0.50; const newRequestId = () => (globalThis.crypto?.randomUUID   ? globalThis.crypto.randomUUID()   : `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`);
+const GIFT_TO_COIN_REFUND_RATE = 0.25; const newRequestId = () => (globalThis.crypto?.randomUUID   ? globalThis.crypto.randomUUID()   : `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`);
 
 // ─── Coin packages for the quick "Buy Coins" flow 
 const COIN_PACKAGES = [
@@ -15756,13 +15767,16 @@ const DMThreadsScreen = ({ currentUser, onOpenChat, refreshKey, isActive = true 
         // if I'm the one who reacted, it's not notification-worthy for me.
         const previewNode = rp ? (
           <span style={{ overflow:'hidden', whiteSpace:'nowrap', textOverflow:'ellipsis' }}>
-            {rp.reactorIsMe ? 'You' : `@${t.otherUser.authorName}`} reacted {rp.emoji} to {rp.targetText ? `"${rp.targetText}"` : (rp.targetIsMine ? 'your' : 'their') + ' msg'}
+        {rp.reactorIsMe ? 'You' : 
+`@${t.otherUser.authorName}`} reacted {rp.emoji} to 
+{rp.targetType === 'location' ? '📍 Location' :
+rp.targetText ? `"${rp.targetText}"` : (rp.targetIsMine ? 'your' : 'their') + ' msg'}
           </span>
         ) : (
           <span style={{ overflow:'hidden', whiteSpace:'nowrap', textOverflow:'ellipsis' }}>
             {t.lastMessage.deletedForEveryone
               ? (lastIsOwn ? 'You deleted this message' : 'This message was deleted')
-              : (t.lastMessage.type==='text' ? renderRich(String(t.lastMessage.text || '').replace(/\s*\n+\s*/g, ' '), { linkColor:'inherit', mentionColor:'inherit' }) : `[${t.lastMessage.type}]`)}
+              : (t.lastMessage.type==='text' ? renderRich(String(t.lastMessage.text || '').replace(/\s*\n+\s*/g, ' '), { linkColor:'inherit', mentionColor:'inherit' }) : t.lastMessage.type==='location' ? '📍 Location' : `[${t.lastMessage.type}]`)}
           </span>
         );
         return (
@@ -15954,6 +15968,8 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
   const chatLock = useChatLock(String(chatUser.id || chatUser._id), showToast);
   const [attachOpen, setAttachOpen] = useState(false);
   const [burnNext, setBurnNext] = useState(false);
+  const [locSheetOpen, setLocSheetOpen] = useState(false);
+  const [locViewId, setLocViewId] = useState(null);
   const recRef = useRef(null);
   const chunksRef = useRef([]);
   const endRef = useRef(null);
@@ -16121,6 +16137,34 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
     if (kind === 'nearby') { try { await shareNearby({ file: f }); } catch { showToast?.('Could not open the share sheet', 'error'); } return; }
     send({ file: f, asFile: kind === 'file' });
   };
+  // ─── location sharing: approximate / exact / live
+  const sendLocation = async (body) => {
+    const res = await snapFetch(`/snapsa/messages/${chatUser.id||chatUser._id}/location`, { method:'POST', body: JSON.stringify(body) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'Could not send the location');
+    playSent();
+    await load();
+    return d.message;
+  };
+  useEffect(() => {
+    const h = (e) => {
+      const d = e.detail || {}; if (!d.messageId) return;
+      setMessages(prev => prev.map(m => {
+        if (String(m._id) !== String(d.messageId)) return m;
+        const o = parseLoc(m.text) || { v:1, mode:'live' };
+        return {
+  ...m,
+  text: JSON.stringify(
+    d.ended
+      ? { v:1, mode:'live', ended:true, until:o.until }
+      : { ...o, lat:d.lat, lng:d.lng, acc:d.acc, hd: d.hd ?? o.hd ?? null, sp: d.sp ?? o.sp ?? null, upd:d.upd, until:d.until || o.until }
+  ),
+};
+      }));
+    };
+    window.addEventListener('snapsa:loc', h);
+    return () => window.removeEventListener('snapsa:loc', h);
+  }, []);
   const onNearbyText = async () => {
     if (!text.trim()) { showToast?.('Type your message first, then tap Bluetooth: Message', 'info'); return; }
     try { await shareNearby({ text }); } catch { showToast?.('Could not open the share sheet', 'error'); }
@@ -16427,6 +16471,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                 )}
                 {m.burn && <BurnBubble m={m} isOwn={isOwn} snapFetch={snapFetch} mediaHref={mediaHref} showToast={showToast} onChanged={()=>{ setMessages(prev => prev.map(x => String(x._id)===String(m._id) ? { ...x, burned:true, text:'', mediaUrl:null } : x)); load(); }}/>}
                 {!m.burn && m.type==='file' && <FileBubble m={m} mediaHref={mediaHref}/>}
+                {m.type==='location' && !m.deletedForEveryone && <React.Suspense fallback={<span style={{ color:S.gray, fontSize:13 }}>📍 Loading map…</span>}><LocationBubble m={m} isOwn={isOwn} onOpen={()=>setLocViewId(String(m._id))}/></React.Suspense>}
                 {!m.burn && m.type==='text' && <span style={{ color:'white', fontSize:15, lineHeight:1.4, whiteSpace:'pre-wrap', wordBreak:'break-word' }}>{renderRich(m.text)}</span>}
                 {!m.burn && m.type==='photo' && (
                   <button onClick={()=>setFullscreenMedia({ url:m.mediaUrl, type:'photo' })}
@@ -16609,7 +16654,9 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
       {seenPopupAt && <SeenAtPopover readAt={seenPopupAt.readAt || seenPopupAt} listened={seenPopupAt.listenedAt} voice={!!seenPopupAt.voice} onClose={()=>setSeenPopupAt(null)}/>}
       {fullscreenMedia && <DMMediaViewer media={fullscreenMedia} onClose={()=>setFullscreenMedia(null)} showToast={showToast}/>}
       <ChatLockOverlay lock={chatLock}/>
-      <AttachSheet open={attachOpen} onClose={()=>setAttachOpen(false)} onPick={onAttachPick} onNearbyText={onNearbyText} burn={burnNext} setBurn={setBurnNext}/>
+      <AttachSheet open={attachOpen} onClose={()=>setAttachOpen(false)} onPick={onAttachPick} onNearbyText={onNearbyText} burn={burnNext} setBurn={setBurnNext} onLocation={()=>setLocSheetOpen(true)}/>
+      <React.Suspense fallback={null}>{locSheetOpen && <LocationSheet open={locSheetOpen} onClose={()=>setLocSheetOpen(false)} send={sendLocation} snapFetch={snapFetch} otherId={chatUser.id||chatUser._id} otherName={chatUser.authorName || chatUser.username} showToast={showToast}/>}</React.Suspense>
+      {locViewId && (() => { const lm = messages.find(x => String(x._id) === locViewId); return lm ? <React.Suspense fallback={null}><LocationViewer m={lm} isOwn={String(lm.senderId) === String(currentUser?._id || currentUser?.id)} name={chatUser.authorName || chatUser.username} snapFetch={snapFetch} onClose={()=>setLocViewId(null)}/></React.Suspense> : null; })()}
     </div>
   );
 };
@@ -17995,6 +18042,8 @@ snapFetch('/snapsa/me').then(r=>r.ok?r.json():null).then(d=>{
           window.dispatchEvent(new CustomEvent('snapsa:groupUpdate', { detail: msg }));
         } else if (msg.type === 'snapsa_dm_deleted') {
           window.dispatchEvent(new CustomEvent('snapsa:dmDeleted', { detail: msg }));
+        } else if (msg.type === 'snapsa_loc') {
+          window.dispatchEvent(new CustomEvent('snapsa:loc', { detail: msg }));
         } else if (msg.type === 'new_notification') {
                     setUnreadNotifCount(c => c + 1);
           playSnapsaPing();
@@ -18665,6 +18714,7 @@ export const SnapsaApp = (props) => (
     <AccountRestrictedOverlay/>   
     <VisitTracker/>
     <DownloadPrompt/>
+    <LiveShareHost snapFetch={snapFetch}/>
   </LanguageProvider>
 );
 
