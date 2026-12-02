@@ -748,7 +748,7 @@ const snapsaMessageSchema = new mongoose.Schema({
   chatId: { type: String, required: true, index: true },
   senderId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   receiverId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  type: { type: String, enum: ['text','photo','video','voice','file','system'], default: 'text' },
+  type: { type: String, enum: ['text','photo','video','voice','file','system','location'], default: 'text' },
   text: { type: String, default: '' },
   mediaFile: { type: String, default: '' },
   duration: { type: Number, default: 0 },
@@ -797,6 +797,7 @@ snapsaMessageSchema.index({ chatId: 1, createdAt: 1 });
 snapsaMessageSchema.plugin(snapsaFieldCrypto, { fields: ['text', 'mediaFile'] }); // DMs are stored encrypted (must stay ABOVE the post('save') below)
 snapsaMessageSchema.post('save', function (doc) {
   snapsaDecryptDoc(doc, ['text', 'mediaFile']); // the live push below must carry readable text
+  if (doc.$locals && doc.$locals.silent) return;
   const forReceiver = doc.burn ? { ...(doc.toObject ? doc.toObject() : doc), text: '', mediaFile: '', mediaUrl: null } : doc; // burn messages never travel in the clear
   pushToSnapUser(doc.receiverId, { type: 'new_message', message: forReceiver, chatId: doc.chatId });
   pushToSnapUser(doc.senderId, { type: 'message_sent', message: doc, chatId: doc.chatId }); 
@@ -2542,7 +2543,7 @@ app.get('/snapsa/messages/threads/list', snapAuth, async (req, res) => {
           lastMessage: {
             ...t.lastMessage,
             mediaUrl: (t.lastMessage.deletedForEveryone || t.lastMessage.burn) ? null : mediaUrl(req, t.lastMessage.mediaFile),
-            text: t.lastMessage.deletedForEveryone ? '' : t.lastMessage.burn ? '🔥 Burn message' : t.lastMessage.text,
+            text: t.lastMessage.deletedForEveryone ? '' : t.lastMessage.burn ? '🔥 Burn message' : t.lastMessage.type === 'location' ? '📍 Location' : t.lastMessage.text,
             status: snapMsgStatus(t.lastMessage),
           },
         };
@@ -2558,7 +2559,7 @@ app.get('/snapsa/messages/threads/list', snapAuth, async (req, res) => {
             reactorIsMe: String(reaction.reactorId) === String(req.userId),
             targetIsMine: String(reaction.senderId) === String(req.userId),
             targetType: reaction.type,
-            targetText: reaction.text,
+            targetText: reaction.type === 'location' ? '📍 Location' : reaction.text,
           };
           entry.lastActivityAt = reaction.reactedAt;
         } else {
@@ -2702,6 +2703,146 @@ app.post('/snapsa/messages/:userId', snapAuth, uploadLimiter, uploadMessageMedia
   }
 });
 
+// ═════════ Location sharing in chats: approximate / exact / live ═════════
+// The message text (encrypted at rest like every DM) holds JSON: { v, mode, lat, lng, acc, r, until, ended }.
+// LIVE positions after the first one are kept in memory only (never written to the database), are sent
+// only to the other person in the chat, and are wiped the moment sharing stops or the timer runs out.
+const snapLiveLocs = new Map();   // messageId -> { lat, lng, acc, updatedAt, until, senderId, receiverId, chatId, timer, lastAt }
+const LOC_MAX_MINUTES = 480;
+const locNum = (v, lo, hi) => { const n = Number(v); return Number.isFinite(n) && n >= lo && n <= hi ? n : null; };
+const locClean = (v, n) => (typeof v === 'string' ? v.replace(/[<>]/g, '').trim().slice(0, n) : '');
+const locRates = new Map();   // userId:kind -> [timestamps]
+const locRateOk = (uid, kind, max, ms) => {
+  const k = uid + ':' + kind, now = Date.now(), arr = (locRates.get(k) || []).filter(t => now - t < ms);
+  if (arr.length >= max) { locRates.set(k, arr); return false; }
+  arr.push(now); locRates.set(k, arr); return true;
+};
+const locParse = (t) => { try { const o = JSON.parse(t); return o && o.v === 1 ? o : null; } catch { return null; } };
+
+function snapLocOverlay(m) {
+  if (!m || m.type !== 'location' || m.deletedForEveryone) return m;
+  const o = locParse(m.text);
+  if (!o || o.mode !== 'live' || o.ended) return m;
+  const live = snapLiveLocs.get(String(m._id));
+  if (live && live.until > Date.now()) return { ...m, text: JSON.stringify({ ...o, lat: live.lat, lng: live.lng, acc: live.acc, upd: live.updatedAt, hd: live.hd ?? null, sp: live.sp ?? null }) };
+  if (o.until && o.until <= Date.now()) {            // timer ran out while nobody was looking: wipe the stored position
+    snapLocFinish(String(m._id), m.senderId, m.receiverId).catch(() => {});
+    return { ...m, text: JSON.stringify({ v: 1, mode: 'live', ended: true, until: o.until }) };
+  }
+  return m;
+}
+
+async function snapLocFinish(messageId, senderId, receiverId) {
+  const live = snapLiveLocs.get(messageId);
+  if (live && live.timer) clearTimeout(live.timer);
+  snapLiveLocs.delete(messageId);
+  const doc = await SnapsaMessage.findById(messageId).select('text type senderId receiverId chatId');
+  if (!doc || doc.type !== 'location') return;
+  const o = locParse(doc.text);
+  if (!o || o.mode !== 'live') return;
+  if (!o.ended) await SnapsaMessage.updateOne({ _id: messageId }, { $set: { text: JSON.stringify({ v: 1, mode: 'live', ended: true, until: o.until || Date.now() }) } });
+  const ev = { type: 'snapsa_loc', messageId, chatId: doc.chatId, ended: true };
+  broadcastToUser(String(doc.senderId), ev); broadcastToUser(String(doc.receiverId), ev);
+}
+
+app.post('/snapsa/messages/:userId/location', snapAuth, async (req, res) => {
+  try {
+    if (!req.userId) return res.status(401).json({ error: 'Sign in required' });
+    const to = req.params.userId;
+    if (!mongoose.Types.ObjectId.isValid(to)) return res.status(400).json({ error: 'Invalid recipient' });
+    if (String(to) === SNAPSA_SYSTEM_ACCOUNT_ID) return res.status(403).json({ error: "Snapsa doesn't accept replies to its announcements" });
+    if (await hasBlockBetween(req.userId, to)) return res.status(403).json({ error: "You can't message this user", code: 'BLOCKED' });
+    const prof = await SnapsaProfile.findOne({ userId: to }).select('privacy.inCircle privacy.dmSetting defconLevel').lean();
+    const dmSetting = prof?.privacy?.dmSetting || 'everyone';
+    if (dmSetting === 'nobody') return res.status(403).json({ error: 'This person is not accepting messages', code: 'DM_OFF' });
+    if (dmSetting === 'followers' && !(await Follower.exists({ followerId: req.userId, followingId: to }))) return res.status(403).json({ error: 'Only people who follow this account can message them', code: 'DM_FOLLOWERS_ONLY' });
+    if (prof?.privacy?.inCircle || (prof?.defconLevel || 5) <= 3) {
+      const inCircle = await Follower.exists({ $or: [{ followerId: req.userId, followingId: to }, { followerId: to, followingId: req.userId }] });
+      if (!inCircle) return res.status(403).json({ error: 'This person only accepts messages from people in their circle', code: 'IN_CIRCLE' });
+    }
+    if (!locRateOk(String(req.userId), 'share', 20, 60000)) return res.status(429).json({ error: 'Too many location shares. Please wait a moment.' });
+    const mode = ['approx', 'exact', 'live'].includes(req.body.mode) ? req.body.mode : null;
+    let lat = locNum(req.body.lat, -90, 90), lng = locNum(req.body.lng, -180, 180);
+    if (!mode || lat === null || lng === null) return res.status(400).json({ error: 'Invalid location' });
+    const acc = Math.min(5000, Math.max(0, Math.round(Number(req.body.acc) || 0)));
+    const o = { v: 1, mode };
+    if (mode === 'approx') {            // enforced here too: approximate means a ~1 km square, never the exact spot
+      lat = Math.round(lat * 100) / 100; lng = Math.round(lng * 100) / 100; o.r = 900; o.acc = 0;
+    } else {
+      lat = Math.round(lat * 1e5) / 1e5; lng = Math.round(lng * 1e5) / 1e5; o.acc = acc;
+    }
+    o.lat = lat; o.lng = lng;
+    if (mode === 'exact') {            // a pin the sender chose, a place from search, or their current spot
+      o.kind = ['current', 'selected', 'place', 'destination'].includes(req.body.kind) ? req.body.kind : 'current';
+      const nm = locClean(req.body.name, 160), ad = locClean(req.body.address, 320);
+      if (nm) o.name = nm; if (ad) o.addr = ad;
+    }
+    const note = locClean(req.body.note, 500); if (note) o.note = note;
+    if (mode === 'live') {
+      const mins = Math.min(LOC_MAX_MINUTES, Math.max(5, Math.round(Number(req.body.minutes) || 15)));
+      o.until = Date.now() + mins * 60000;
+    }
+    const chatId = buildSnapChatId(req.userId, to);
+    const msg = await SnapsaMessage.create({ chatId, senderId: req.userId, receiverId: to, type: 'location', text: JSON.stringify(o) });
+    if (mode === 'live') {
+      const id = String(msg._id);
+      const timer = setTimeout(() => snapLocFinish(id, req.userId, to).catch(() => {}), Math.max(1000, o.until - Date.now()) + 500);
+      if (timer.unref) timer.unref();
+      snapLiveLocs.set(id, { lat, lng, acc, updatedAt: Date.now(), until: o.until, senderId: String(req.userId), receiverId: String(to), chatId, timer, lastAt: 0 });
+    }
+    if (await isSnapUserOnline(to)) { msg.deliveredAt = new Date(); msg.$locals.silent = true; await msg.save(); }
+    const out = { ...msg.toObject(), mediaUrl: null, status: snapMsgStatus(msg) };
+    if (!msg.deliveredAt) {
+      snapActorName(req.userId).then(name => sendPushToUser(to, {
+        title: `@${name} sent you a message`,
+        body: mode === 'live' ? '📍 Started sharing a live location' : '📍 Sent you a location',
+        data: { type: 'new_message', chatId, senderId: req.userId },
+      })).catch(() => {});
+    }
+    res.json({ success: true, message: out });
+  } catch (error) { console.error('[loc-send]', error); res.status(500).json({ error: 'Failed to send location' }); }
+});
+
+app.post('/snapsa/location/live/:messageId', snapAuth, async (req, res) => {
+  try {
+    if (!req.userId) return res.status(401).json({ error: 'Sign in required' });
+    const id = String(req.params.messageId);
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: 'Invalid message' });
+    const lat = locNum(req.body.lat, -90, 90), lng = locNum(req.body.lng, -180, 180);
+    if (lat === null || lng === null) return res.status(400).json({ error: 'Invalid location' });
+    const acc = Math.min(5000, Math.max(0, Math.round(Number(req.body.acc) || 0)));
+    let live = snapLiveLocs.get(id);
+    if (!live) {                                   // the server restarted: pick the share up again from the stored message
+      const doc = await SnapsaMessage.findById(id).select('text type senderId receiverId chatId');
+      const o = doc && doc.type === 'location' ? locParse(doc.text) : null;
+      if (!doc || !o || o.mode !== 'live' || o.ended || String(doc.senderId) !== String(req.userId)) return res.status(404).json({ error: 'Not sharing', ended: true });
+      live = { lat, lng, acc, updatedAt: Date.now(), until: o.until || 0, senderId: String(doc.senderId), receiverId: String(doc.receiverId), chatId: doc.chatId, timer: null, lastAt: 0 };
+      snapLiveLocs.set(id, live);
+      live.timer = setTimeout(() => snapLocFinish(id, doc.senderId, doc.receiverId).catch(() => {}), Math.max(1000, live.until - Date.now()) + 500);
+      if (live.timer.unref) live.timer.unref();
+    }
+    if (live.senderId !== String(req.userId)) return res.status(403).json({ error: 'Not your share' });
+    if (live.until <= Date.now()) { await snapLocFinish(id, live.senderId, live.receiverId); return res.status(410).json({ error: 'Sharing ended', ended: true }); }
+    if (Date.now() - live.lastAt < 2000) return res.json({ success: true, throttled: true });
+    const hd = locNum(req.body.heading, 0, 360), sp = locNum(req.body.speed, 0, 400);
+    live.lat = Math.round(lat * 1e5) / 1e5; live.lng = Math.round(lng * 1e5) / 1e5; live.acc = acc; live.hd = hd; live.sp = sp; live.updatedAt = Date.now(); live.lastAt = Date.now();
+    broadcastToUser(live.receiverId, { type: 'snapsa_loc', messageId: id, chatId: live.chatId, lat: live.lat, lng: live.lng, acc, hd, sp, upd: live.updatedAt, until: live.until });
+    res.json({ success: true, until: live.until });
+  } catch (error) { res.status(500).json({ error: 'Failed' }); }
+});
+
+app.post('/snapsa/location/live/:messageId/stop', snapAuth, async (req, res) => {
+  try {
+    if (!req.userId) return res.status(401).json({ error: 'Sign in required' });
+    const id = String(req.params.messageId);
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: 'Invalid message' });
+    const doc = await SnapsaMessage.findById(id).select('senderId receiverId type');
+    if (!doc || doc.type !== 'location' || String(doc.senderId) !== String(req.userId)) return res.status(404).json({ error: 'Not found' });
+    await snapLocFinish(id, doc.senderId, doc.receiverId);
+    res.json({ success: true });
+  } catch (error) { res.status(500).json({ error: 'Failed' }); }
+});
+
 app.get('/snapsa/messages/:userId', snapAuth, async (req, res) => {
   try {
     if (!req.userId) return res.status(401).json({ error: 'Sign in required' });
@@ -2723,7 +2864,7 @@ app.get('/snapsa/messages/:userId', snapAuth, async (req, res) => {
     // newest 200, then put back in reading order (it used to load the OLDEST 200)
     const messages = (await SnapsaMessage.find(msgQuery).sort({ createdAt: -1 }).limit(200).lean()).reverse();
     
-    const visible = messages.filter(m => !(m.hideFromSender && String(m.senderId) === String(req.userId)));
+    const visible = messages.filter(m => !(m.hideFromSender && String(m.senderId) === String(req.userId))).map(snapLocOverlay);
     res.json({
       messages: visible.map(m => {
         const deletedForMe = (m.deletedForUserIds || []).some(id => String(id) === String(req.userId));
@@ -4003,7 +4144,7 @@ app.post('/snapsa/videos/:id/gift', snapAuth, async (req, res) => {
   }
 });
 
-const GIFT_TO_COIN_REFUND_RATE = 0.50;
+const GIFT_TO_COIN_REFUND_RATE = 0.25;
 app.post('/snapsa/gifts/convert-to-coins', snapAuth, async (req, res) => {
   let session = null;
   try {
