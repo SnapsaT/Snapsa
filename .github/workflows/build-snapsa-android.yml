@@ -9,6 +9,10 @@ on:
       - 'SnapsaApp/**'
       - '.github/workflows/build-snapsa-android.yml'
 
+concurrency:
+  group: build-snapsa-android
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -37,6 +41,8 @@ jobs:
 
       - name: Build React application
         working-directory: SnapsaApp
+        env:
+          VITE_MAPBOX_TOKEN: ${{ secrets.VITE_MAPBOX_TOKEN }}
         run: npm run build
 
       - name: Create Android project if missing
@@ -89,12 +95,14 @@ jobs:
         working-directory: SnapsaApp/android/app/src/main
         run: |
           MANIFEST=AndroidManifest.xml
-          for P in INTERNET ACCESS_NETWORK_STATE CAMERA RECORD_AUDIO READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO; do
+          for P in INTERNET ACCESS_NETWORK_STATE ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION CAMERA RECORD_AUDIO READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO; do
             if ! grep -q "android.permission.$P\"" "$MANIFEST"; then
               sed -i "/<application/i\    <uses-permission android:name=\"android.permission.$P\" />" "$MANIFEST"
             fi
           done
-          sed -i '/<application/i\    <uses-feature android:name="android.hardware.camera" android:required="false" />' "$MANIFEST"
+          if ! grep -q 'android:name="android.hardware.camera"' "$MANIFEST"; then
+            sed -i '/<application/i\    <uses-feature android:name="android.hardware.camera" android:required="false" />' "$MANIFEST"
+          fi
 
       - name: Configure release signing
         working-directory: SnapsaApp/android
@@ -163,13 +171,14 @@ jobs:
       - name: Publish SNAPSA APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: snapsa-v${{ github.run_number }}
-          name: SNAPSA Android v${{ github.run_number }}
+          tag_name: snapsa-v1.0.${{ github.run_number }}
+          name: SNAPSA Android v1.0.${{ github.run_number }}
           body: |
-            Automated SNAPSA Android release.
+            Automated SNAPSA Android release (v1.0.${{ github.run_number }}).
 
             This release contains the signed Android release APK.
           files: SnapsaApp/android/app/build/outputs/apk/release/app-release.apk
           fail_on_unmatched_files: true
+          overwrite_files: true
           generate_release_notes: true
           make_latest: true
