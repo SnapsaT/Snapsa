@@ -76,7 +76,6 @@ import { CrewPill, WorkLine, WorkEditor, ShirtFlipButton, CrewShirtModal, AdminC
 import './SnapsaModals.css';
 import './SnapsaCyber.css';
 import './SnapsaNeon.css';
-import { AlienBackground } from './AlienUniverse';
 import { Emo, ArtIcon } from './SnapsaIcons';
 
 
@@ -262,7 +261,7 @@ const S = {
 
 
 // ─── Alien-universe background used on every non-video screen (no planets / galaxy) ──
-const CosmicBg = () => <AlienBackground />;
+const CosmicBg = () => <div aria-hidden style={{ position:'absolute', inset:0, pointerEvents:'none', background:'radial-gradient(ellipse at 15% 0%, rgba(139,44,245,.24), transparent 55%), radial-gradient(ellipse at 90% 100%, rgba(255,45,149,.16), transparent 55%), #07030F' }} />;
 const fmt = n => {
   if (!n) return '0';
   if (n >= 1_000_000) return (n/1_000_000).toFixed(1)+'M';
