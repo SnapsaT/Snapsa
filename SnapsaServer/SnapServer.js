@@ -1447,27 +1447,66 @@ const snapsaDeviceTokenSchema = new mongoose.Schema({
   userId:    { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
   token:     { type: String, required: true, unique: true },
   platform:  { type: String, default: 'android' },
+  rich:      { type: Boolean, default: false },   // new APKs: the phone draws the notification itself (with the sender's picture)
   updatedAt: { type: Date, default: Date.now },
 }, { collection: 'snapsa_device_tokens', versionKey: false });
 const SnapsaDeviceToken = mongoose.models.SnapsaDeviceToken || mongoose.model('SnapsaDeviceToken', snapsaDeviceTokenSchema);
 
+// Public address of this server (learned from the first real request) so a push can point at a profile picture.
+let snapPublicBase = '';
+const snapAbsMedia = (p) => {
+  if (!p) return '';
+  p = String(p);
+  if (/^https?:\/\//i.test(p)) return p;
+  if (!snapPublicBase) return '';
+  return `${snapPublicBase}/snapsa/media/${p.replace(/^\/+/, '').replace(/^snapsa\/media\//, '')}`;
+};
+async function snapActorAvatarUrl(userId) {
+  try {
+    const prof = await SnapsaProfile.findOne({ userId }).select('avatarUrl').lean();
+    let a = prof?.avatarUrl;
+    if (!a) a = (await User.findById(userId).select('avatar').lean())?.avatar;
+    return snapAbsMedia(a);
+  } catch { return ''; }
+}
+
 // Sends a push to every device a user has registered. Dead tokens are removed.
+// Phones running the newer APK get a "rich" push (the phone draws it, with the sender's picture as the round icon);
+// older APKs keep getting the normal notification. Incoming-call pushes always stay normal so ringing never changes.
 async function sendPushToUser(userId, { title, body, data = {}, channelId, ttlMs }) {
   if (!firebaseReady) return;
   try {
     const rows = await SnapsaDeviceToken.find({ userId }).lean();
     if (!rows.length) return;
-    const tokens = rows.map(r => r.token);
-    const res = await admin.messaging().sendEachForMulticast({
-      tokens,
-      notification: { title: String(title || 'Snapsa'), body: String(body || '') },
-      data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v ?? '')])),
-      android: { priority: 'high', ...(ttlMs ? { ttl: ttlMs } : {}), notification: { icon: 'ic_stat_snapsa', color: '#FF2D95', channelId: channelId || 'snapsa_alerts_v4', priority: 'max', defaultVibrateTimings: true, visibility: 'public' } },
-    });
+    const strData = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v ?? '')]));
+    const isCall = data.type === 'incoming_call';
+    const plain = isCall ? rows : rows.filter(r => !r.rich);
+    const rich = isCall ? [] : rows.filter(r => r.rich);
+    let avatar = '';
+    const actorId = String(data.senderId || data.authorId || '');
+    if (rich.length && /^[a-f0-9]{24}$/i.test(actorId) && actorId !== String(userId) && actorId !== SNAPSA_SYSTEM_ACCOUNT_ID) avatar = await snapActorAvatarUrl(actorId);
+    const ch = channelId || 'snapsa_alerts_v4';
     const dead = [];
-    res.responses.forEach((r, i) => {
+    const collect = (res, tokens) => res.responses.forEach((r, i) => {
       if (!r.success && ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(r.error?.code)) dead.push(tokens[i]);
     });
+    if (plain.length) {
+      const tokens = plain.map(r => r.token);
+      collect(await admin.messaging().sendEachForMulticast({
+        tokens,
+        notification: { title: String(title || 'Snapsa'), body: String(body || '') },
+        data: strData,
+        android: { priority: 'high', ...(ttlMs ? { ttl: ttlMs } : {}), notification: { icon: 'ic_stat_snapsa', color: '#FF2D95', channelId: ch, priority: 'max', defaultVibrateTimings: true, visibility: 'public' } },
+      }), tokens);
+    }
+    if (rich.length) {
+      const tokens = rich.map(r => r.token);
+      collect(await admin.messaging().sendEachForMulticast({
+        tokens,
+        data: { ...strData, snapsaRich: '1', title: String(title || 'Snapsa'), body: String(body || ''), avatar, channelId: ch },
+        android: { priority: 'high', ...(ttlMs ? { ttl: ttlMs } : {}) },
+      }), tokens);
+    }
     if (dead.length) await SnapsaDeviceToken.deleteMany({ token: { $in: dead } });
   } catch (e) { console.error('[push]', e.message); }
 }
@@ -1571,7 +1610,11 @@ const app = express();
 // ── Snapsa Firewall: EVERY request passes through here first. Attacks are dropped (connection closed, no answer). ──
 const fw = createSnapsaFirewall();
 app.disable('x-powered-by');
-app.set('trust proxy', 1);   // exactly one proxy hop (Render) — visitors cannot fake their address with X-Forwarded-For
+app.set('trust proxy', 1);
+app.use((req, _res, next) => {   // learn our own public address once (used for profile pictures in push notifications)
+  if (!snapPublicBase) { const h = req.headers['x-forwarded-host'] || req.get('host'); if (h && !/^(localhost|127\.|0\.0\.0\.0)/.test(String(h))) snapPublicBase = `${req.headers['x-forwarded-proto'] || req.protocol || 'https'}://${h}`; }
+  next();
+});   // exactly one proxy hop (Render) — visitors cannot fake their address with X-Forwarded-For
 app.use(fw.gate);
 
 // ── Snapsa Verified (pink check) for admin/founder Snapsa identities ──
@@ -1943,7 +1986,7 @@ async function createSnapNotification(payload) {
   sendPushToUser(payload.recipientId, {
     title: payload.title,
     body: payload.body || '',
-    data: { type: payload.type || '', notificationId: doc._id },
+    data: { type: payload.type || '', notificationId: doc._id, ...(payload.senderId ? { senderId: payload.senderId } : {}) },
   });
   return doc;
 }
@@ -4329,7 +4372,7 @@ app.post('/snapsa/push/register', snapAuth, async (req, res) => {
     if (!token || token.length > 4096) return res.status(400).json({ error: 'Invalid token' });
     await SnapsaDeviceToken.updateOne(
       { token },
-      { $set: { userId: req.userId, platform: req.body?.platform || 'android', updatedAt: new Date() } },
+      { $set: { userId: req.userId, platform: req.body?.platform || 'android', rich: req.body?.rich === true, updatedAt: new Date() } },
       { upsert: true }
     );
     res.json({ success: true });
@@ -10324,12 +10367,32 @@ app.get('/snapsa/marketplace/products', snapAuth, async (req, res) => {
     const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 20));
     const filter = { active: true, sellerId: { $nin: restrictedIds } };
-    if (req.query.category) filter.category = req.query.category;
-    if (req.query.q) filter.$text = { $search: String(req.query.q).slice(0, 100) };
-
-    const products = await SnapsaProduct.find(filter)
-      .sort(req.query.q ? { score: { $meta: 'textScore' } } : { createdAt: -1 })
-      .skip((page - 1) * limit).limit(limit).lean();
+    if (req.query.category) filter.category = String(req.query.category).slice(0, 40);
+    // Item search: every word must appear in the item's name, description or category. Parts of words count ("sne" finds "sneakers").
+    const words = String(req.query.q || '').toLowerCase().split(/\s+/).map(w => w.replace(/[^\p{L}\p{N}-]/gu, '')).filter(Boolean).slice(0, 5);
+    if (words.length) {
+      filter.$and = words.map(w => {
+        const rx = new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        return { $or: [{ title: rx }, { description: rx }, { category: rx }] };
+      });
+    }
+    // Marketplace search only shows items from shops that are open
+    if (req.query.shopsOnly === '1') {
+      const open = await SnapsaProfile.find({ 'store.enabled': true }).distinct('userId');
+      filter.sellerId = { $nin: restrictedIds, $in: open };
+    }
+    let products = await SnapsaProduct.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean();
+    if (words.length) {   // items whose NAME matches come first
+      const inTitle = (p) => words.every(w => String(p.title || '').toLowerCase().includes(w));
+      products = products.map((p, i) => ({ p, i })).sort((x, y) => (inTitle(y.p) - inTitle(x.p)) || (x.i - y.i)).map(x => x.p);
+    }
+    const sids = [...new Set(products.map(p => String(p.sellerId)))];
+    const [profs, users] = sids.length ? await Promise.all([
+      SnapsaProfile.find({ userId: { $in: sids } }).select('userId store.name store.enabled').lean(),
+      User.find({ _id: { $in: sids } }).select('username').lean(),
+    ]) : [[], []];
+    const pm = new Map(profs.map(x => [String(x.userId), x])), um = new Map(users.map(x => [String(x._id), x]));
+    products = products.map(p => ({ ...p, shop: { name: pm.get(String(p.sellerId))?.store?.name || '', username: um.get(String(p.sellerId))?.username || '' } }));
     res.json({ products, page, coinValueZar: SNAPSA_COIN_VALUE_ZAR });
   } catch (error) { res.status(500).json({ error: error.message }); }
 });
