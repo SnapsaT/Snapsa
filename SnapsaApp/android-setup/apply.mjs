@@ -94,10 +94,20 @@ import android.os.Looper;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+  // true while Snapsa is on screen: then the in-app notification is enough and the picture-notification service stays quiet
+  public static volatile boolean snapsaForeground = false;
+
+  @Override
+  public void onResume() { super.onResume(); snapsaForeground = true; }
+
+  @Override
+  public void onPause() { snapsaForeground = false; super.onPause(); }
+
   @Override
   public void onCreate(Bundle savedInstanceState) {
     registerPlugin(SnapsaRingtonePlugin.class);
     registerPlugin(SnapsaMediaPlugin.class);
+    registerPlugin(SnapsaAudioPlugin.class);
     super.onCreate(savedInstanceState);
     createSnapsaChannels();
     handleSnapsaLink(getIntent());
@@ -112,6 +122,16 @@ public class MainActivity extends BridgeActivity {
   // snapsa://profile/<username> -> tell the web app which profile to open (retries cover a cold start)
   private void handleSnapsaLink(Intent intent) {
     try {
+      if (intent != null && intent.getStringExtra("snapsa_open") != null) {
+        final String js0 = "window.dispatchEvent(new CustomEvent('snapsa:openNotifications'));";
+        final Handler h0 = new Handler(Looper.getMainLooper());
+        for (final long delay : new long[] { 300, 1800, 4500 }) {
+          h0.postDelayed(new Runnable() { public void run() {
+            try { if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().evaluateJavascript(js0, null); } catch (Exception ignored) {}
+          } }, delay);
+        }
+        return;
+      }
       if (intent == null || intent.getData() == null) return;
       Uri d = intent.getData();
       if (!"snapsa".equals(d.getScheme())) return;
@@ -295,4 +315,176 @@ public class SnapsaMediaPlugin extends Plugin {
   }
 }
 `);
+
+// 5) Speaker / earpiece control for calls
+fs.writeFileSync(path.join(dir, 'SnapsaAudioPlugin.java'), `package ${pkg};
+
+import android.content.Context;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.os.Build;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+// Calls start on the earpiece. setSpeaker(on:true) switches to the loudspeaker, on:false goes back (a headset or Bluetooth is kept if connected).
+@CapacitorPlugin(name = "SnapsaAudio")
+public class SnapsaAudioPlugin extends Plugin {
+  private AudioManager am() { return (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE); }
+
+  private void route(boolean speaker) {
+    AudioManager a = am();
+    if (Build.VERSION.SDK_INT >= 31) {
+      if (speaker) {
+        AudioDeviceInfo want = null;
+        for (AudioDeviceInfo d : a.getAvailableCommunicationDevices()) { if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) { want = d; break; } }
+        if (want != null) a.setCommunicationDevice(want); else a.setSpeakerphoneOn(true);
+      } else {
+        a.clearCommunicationDevice();
+      }
+    } else {
+      a.setSpeakerphoneOn(speaker);
+    }
+  }
+
+  @PluginMethod
+  public void start(PluginCall call) {
+    try { am().setMode(AudioManager.MODE_IN_COMMUNICATION); route(false); call.resolve(); }
+    catch (Exception e) { call.reject(e.getMessage() == null ? "audio failed" : e.getMessage()); }
+  }
+
+  @PluginMethod
+  public void setSpeaker(PluginCall call) {
+    try { route(Boolean.TRUE.equals(call.getBoolean("on", false))); call.resolve(); }
+    catch (Exception e) { call.reject(e.getMessage() == null ? "audio failed" : e.getMessage()); }
+  }
+
+  @PluginMethod
+  public void stop(PluginCall call) {
+    try {
+      AudioManager a = am();
+      if (Build.VERSION.SDK_INT >= 31) a.clearCommunicationDevice(); else a.setSpeakerphoneOn(false);
+      a.setMode(AudioManager.MODE_NORMAL);
+      call.resolve();
+    } catch (Exception e) { call.reject(e.getMessage() == null ? "audio failed" : e.getMessage()); }
+  }
+}
+`);
+
+// 6) Push notifications with the sender's round picture (only used for pushes the server marks as "rich")
+fs.writeFileSync(path.join(dir, 'SnapsaMessagingService.java'), `package ${pkg};
+
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
+import android.os.Build;
+import androidx.core.app.NotificationCompat;
+import com.google.firebase.messaging.FirebaseMessagingService;
+import com.google.firebase.messaging.RemoteMessage;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Map;
+
+public class SnapsaMessagingService extends FirebaseMessagingService {
+  @Override
+  public void onMessageReceived(RemoteMessage message) {
+    try {
+      Map<String, String> d = message.getData();
+      if (d == null || !"1".equals(d.get("snapsaRich"))) return;
+      if (MainActivity.snapsaForeground) return;          // the app is open: the in-app notification already shows it
+
+      String title = d.get("title"), body = d.get("body"), avatar = d.get("avatar"), channel = d.get("channelId");
+      if (channel == null || channel.isEmpty()) channel = "snapsa_alerts_v4";
+      Bitmap pic = null;
+      if (avatar != null && avatar.startsWith("http")) { try { pic = circle(download(avatar)); } catch (Exception ignored) {} }
+
+      Intent open = new Intent(this, MainActivity.class);
+      open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      open.putExtra("snapsa_open", "1");
+      String key = (d.get("type") == null ? "" : d.get("type")) + ":" + (d.get("chatId") != null ? d.get("chatId") : (d.get("senderId") != null ? d.get("senderId") : String.valueOf(System.nanoTime())));
+      int id = key.hashCode();
+      int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+      PendingIntent pi = PendingIntent.getActivity(this, id, open, flags);
+
+      int icon = getResources().getIdentifier("ic_stat_snapsa", "drawable", getPackageName());
+      if (icon == 0) icon = getApplicationInfo().icon;
+      NotificationCompat.Builder b = new NotificationCompat.Builder(this, channel)
+          .setSmallIcon(icon)
+          .setColor(0xFFFF2D95)
+          .setContentTitle(title == null ? "Snapsa" : title)
+          .setContentText(body == null ? "" : body)
+          .setStyle(new NotificationCompat.BigTextStyle().bigText(body == null ? "" : body))
+          .setAutoCancel(true)
+          .setPriority(NotificationCompat.PRIORITY_HIGH)
+          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+          .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+          .setContentIntent(pi);
+      if (pic != null) b.setLargeIcon(pic);
+      NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+      if (nm != null) nm.notify(id, b.build());
+    } catch (Exception ignored) {}
+  }
+
+  private static Bitmap download(String url) throws Exception {
+    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+    c.setConnectTimeout(4000); c.setReadTimeout(5000);
+    try (InputStream in = c.getInputStream()) {
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      byte[] buf = new byte[16 * 1024]; int n, total = 0;
+      while ((n = in.read(buf)) > 0) { total += n; if (total > 3 * 1024 * 1024) return null; out.write(buf, 0, n); }
+      byte[] bytes = out.toByteArray();
+      BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.length, o);
+      int sample = 1; while (o.outWidth / (sample * 2) >= 256) sample *= 2;
+      BitmapFactory.Options o2 = new BitmapFactory.Options(); o2.inSampleSize = sample;
+      return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, o2);
+    } finally { c.disconnect(); }
+  }
+
+  private static Bitmap circle(Bitmap src) {
+    if (src == null) return null;
+    int s = Math.min(src.getWidth(), src.getHeight());
+    Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+    Canvas cv = new Canvas(out);
+    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    cv.drawCircle(s / 2f, s / 2f, s / 2f, p);
+    p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+    int x = (src.getWidth() - s) / 2, y = (src.getHeight() - s) / 2;
+    cv.drawBitmap(src, new Rect(x, y, x + s, y + s), new Rect(0, 0, s, s), p);
+    return out;
+  }
+}
+`);
+
+// the service must be listed in the manifest, ahead of the stock push service, and needs the Firebase messaging library at compile time
+{
+  let mf2 = fs.readFileSync(mfPath, 'utf8');
+  if (!mf2.includes('SnapsaMessagingService')) {
+    mf2 = mf2.replace('</application>', `    <service android:name="${pkg}.SnapsaMessagingService" android:exported="false">
+            <intent-filter android:priority="100"><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
+        </service>
+    </application>`);
+    fs.writeFileSync(mfPath, mf2);
+  }
+  const gPath = path.join(appDir, 'android', 'app', 'build.gradle');
+  if (fs.existsSync(gPath)) {
+    let g = fs.readFileSync(gPath, 'utf8');
+    if (!g.includes('snapsa_fcm_dep')) {
+      g += `\n// snapsa_fcm_dep: lets Snapsa's own notification service use Firebase messaging directly\ndependencies {\n    implementation 'com.google.firebase:firebase-messaging:24.0.3'\n}\n`;
+      fs.writeFileSync(gPath, g);
+    }
+  }
+}
+
 console.log('Snapsa Android extras applied to package', pkg);
