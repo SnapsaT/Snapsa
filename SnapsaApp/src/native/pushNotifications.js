@@ -44,7 +44,9 @@ export async function registerForPush(postToken) {
   try {
     if (!listenersAdded) {
       listenersAdded = true;
-      await PushNotifications.addListener('registration', (t) => { postToken(t.value).catch(() => {}); });
+      // APKs built with the picture-notification service (it ships together with the SnapsaAudio plugin) tell the server so
+      let rich = false; try { rich = Capacitor.isPluginAvailable('SnapsaAudio'); } catch {}
+      await PushNotifications.addListener('registration', (t) => { postToken(t.value, rich).catch(() => {}); });
       await PushNotifications.addListener('registrationError', (e) => { console.error('[push] registrationError', JSON.stringify(e)); });
       await PushNotifications.addListener('pushNotificationActionPerformed', () => {
         window.dispatchEvent(new CustomEvent('snapsa:openNotifications'));
