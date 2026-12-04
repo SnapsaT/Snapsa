@@ -1,6 +1,6 @@
 /* ===== SNAPSA CALL EXPERIENCE ===== */
 .snapsa-voice, .snapsa-video { position: fixed; inset: 0; width: 100%; height: 100dvh; overflow: hidden; color: #fff; background: #07020f center/cover no-repeat; font-family: inherit; isolation: isolate; z-index: 900; }
-.snapsa-video { background-image: url(/SnapsaCallBg.jpg); }
+.snapsa-video { background: radial-gradient(ellipse at 50% 0%, #3a0a6e 0%, #14052b 45%, #07020f 100%); }   /* its own look: neon dark, no galaxy photo */
 .voice-shade { position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(2,0,10,.05), rgba(6,0,17,.04) 55%, rgba(3,0,12,.35)); pointer-events: none; }
 
 /* VOICE */
@@ -56,3 +56,19 @@
 .snapsa-video.expanded .sv-btn { z-index: 8; background: rgba(15,5,30,.65); border-radius: 50%; position: fixed; top: auto; bottom: 34px; }
 .snapsa-video.expanded .sv-btn small { display: none; }
 @media (max-width: 380px) { .voice-button svg { width: 58px; height: 58px; padding: 17px; } }
+
+/* video call: pictures in the cuts */
+.sv-pic { position: absolute; inset: 0; display: grid; place-items: center; background: linear-gradient(135deg,#4b0f9e,#c2188a); color: #fff; font-weight: 700; }
+.sv-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sv-peer { position: absolute; inset: 0; }
+.sv-peer::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to top, rgba(5,0,15,.75), rgba(5,0,15,0) 45%); pointer-events: none; }
+.sv-status { position: absolute; z-index: 2; left: 0; right: 0; bottom: 6%; text-align: center; font-size: clamp(14px,4.2vw,18px); font-weight: 600; text-shadow: 0 1px 8px rgba(0,0,0,.8); }
+.sv-remote video { position: absolute; inset: 0; }
+.sv-btn.sv-on svg { stroke: #ff52be; }
+.sv-incoming .sv-btn svg { width: 62%; height: 62%; padding: 0; }
+.sv-incoming .sv-decline svg { fill: #fff; transform: rotate(135deg); width: 52%; height: 52%; }
+.sv-answer svg { stroke: #fff; }
+.sv-incoming .sv-btn { border-radius: 50%; }
+.sv-incoming .sv-decline { background: #e90032; box-shadow: 0 0 18px rgba(255,0,65,.5); width: 13.5%; }
+.sv-incoming .sv-answer { background: #16a34a; box-shadow: 0 0 18px rgba(22,163,74,.55); width: 13.5%; }
+.sv-incoming .sv-btn small { top: 112%; }

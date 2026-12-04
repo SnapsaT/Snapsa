@@ -2,21 +2,11 @@
 // Real pitch shifting (the voice gets higher/lower WITHOUT getting faster/slower) for Child / Lady / Man / Presenter / Monster / Alien,
 // plus classic effects (echo, hall, robot, radio, whisper). Output is a small mono WAV.
 export const VOICE_EFFECTS = [
+  // Back to the original three (plus Natural = no effect). The other effects are still coded below, just not offered.
   { id: 'natural',   label: 'Natural',   emoji: '🎙️' },
-  { id: 'child',     label: 'Child',     emoji: '🧒' },
-  { id: 'lady',      label: 'Lady',      emoji: '👩' },
-  { id: 'man',       label: 'Man',       emoji: '👨' },
-  { id: 'presenter', label: 'Presenter', emoji: '📻' },
-  { id: 'echo',      label: 'Echo',      emoji: '🏔️' },
-  { id: 'hall',      label: 'Big hall',  emoji: '🏛️' },
-  { id: 'monster',   label: 'Monster',   emoji: '👹' },
-  { id: 'alien',     label: 'Alien',     emoji: '👽' },
-  { id: 'robot',     label: 'Robot',     emoji: '🤖' },
-  { id: 'radio',     label: 'Radio',     emoji: '📞' },
   { id: 'deep',      label: 'Deep',      emoji: '🐻' },
   { id: 'chipmunk',  label: 'Chipmunk',  emoji: '🐿️' },
   { id: 'helium',    label: 'Helium',    emoji: '🎈' },
-  { id: 'whisper',   label: 'Whisper',   emoji: '🤫' },
 ];
 
 const SR = 24000;                                    // working / output sample rate (plenty for speech, keeps the file small)

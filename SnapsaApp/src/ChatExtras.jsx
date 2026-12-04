@@ -6,7 +6,7 @@
 //   • shareNearby                     (send text/file over Bluetooth or Quick Share through the Android share sheet)
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Lock, Fingerprint, X, Flame, Image as ImageIcon, Camera, FileText, Bluetooth, Download, Music, MapPin } from 'lucide-react';
+import { Lock, Fingerprint, X, Flame, Image as ImageIcon, Camera, FileText, Bluetooth, Download, Music, MapPin, Video as VideoIcon } from 'lucide-react';
 import { useScreenGuard } from './ScreenGuard';
 import { isChatLocked, setChatPin, verifyChatPin, removeChatLock, chatLockUsesBio, bioAvailable, bioVerify, PIN_MIN, PIN_MAX } from './ChatLock';
 
@@ -16,6 +16,7 @@ const C = { pink: '#FF2D95', dark: '#07030F', card: '#150B28', border: 'rgba(180
    Lock ON  → the chat opens, but every bubble (sent and received, including new ones) shows 👻 ENCRYPTED.
    Unlock   → bubbles are readable until you tap the lock icon again, leave the chat or leave the app.
    The PIN is never stored; fingerprint/face is optional and needs the Android APK. */
+const pingLockChanged = () => { try { window.dispatchEvent(new Event('snapsa:chatLockChanged')); } catch {} };   // the chats list re-checks which chats are locked
 export function useChatLock(chatId, notify) {
   const [locked, setLocked] = useState(false);
   const [unlocked, setUnlocked] = useState(false);   // in memory only → every time the chat is opened it starts hidden
@@ -44,11 +45,11 @@ export function useChatLock(chatId, notify) {
       else setMenu('manage');
     },
     closeMenu: () => setMenu(null),
-    async setPin(pin, useBio) { await setChatPin(chatId, pin, useBio); setLocked(true); setBio(!!useBio); setUnlocked(false); setMenu(null); notify?.('🔒 Chat locked — messages now show as ENCRYPTED', 'success'); },
+    async setPin(pin, useBio) { await setChatPin(chatId, pin, useBio); setLocked(true); setBio(!!useBio); setUnlocked(false); setMenu(null); pingLockChanged(); notify?.('🔒 Chat locked — messages now show as ENCRYPTED', 'success'); },
     async unlock(pin) { if (!(await verifyChatPin(chatId, pin))) return false; setUnlocked(true); setMenu(null); return true; },
     async unlockBio() { if (!(await bioVerify('Unlock this chat'))) return false; setUnlocked(true); setMenu(null); return true; },
-    async remove(pin) { if (!(await verifyChatPin(chatId, pin))) return false; await removeChatLock(chatId); setLocked(false); setUnlocked(false); setBio(false); setMenu(null); notify?.('🔓 Lock removed', 'success'); return true; },
-    async removeBio() { if (!(await bioVerify('Remove the lock from this chat'))) return false; await removeChatLock(chatId); setLocked(false); setUnlocked(false); setBio(false); setMenu(null); notify?.('🔓 Lock removed', 'success'); return true; },
+    async remove(pin) { if (!(await verifyChatPin(chatId, pin))) return false; await removeChatLock(chatId); setLocked(false); setUnlocked(false); setBio(false); setMenu(null); pingLockChanged(); notify?.('🔓 Lock removed', 'success'); return true; },
+    async removeBio() { if (!(await bioVerify('Remove the lock from this chat'))) return false; await removeChatLock(chatId); setLocked(false); setUnlocked(false); setBio(false); setMenu(null); pingLockChanged(); notify?.('🔓 Lock removed', 'success'); return true; },
   };
 }
 
@@ -215,12 +216,13 @@ export async function shareNearby({ text, file }) {
 
 /* ───────────────────────── Attach sheet ───────────────────────── */
 export function AttachSheet({ open, onClose, onPick, onNearbyText, burn, setBurn, onLocation }) {
-  const photoRef = useRef(null), camRef = useRef(null), fileRef = useRef(null), audioRef = useRef(null), nearRef = useRef(null);
+  const photoRef = useRef(null), camPhotoRef = useRef(null), camVideoRef = useRef(null), fileRef = useRef(null), audioRef = useRef(null), nearRef = useRef(null);
   if (!open) return null;
   const handle = (kind) => (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { onPick(f, kind); onClose(); } };
   const tiles = [
     { l: 'Photos & Videos', I: ImageIcon, g: 'linear-gradient(135deg,#3b82f6,#6366f1)', fn: () => photoRef.current?.click() },
-    { l: 'Camera', I: Camera, g: 'linear-gradient(135deg,#ef4444,#f97316)', fn: () => camRef.current?.click() },
+    { l: 'Take photo', I: Camera, g: 'linear-gradient(135deg,#ef4444,#f97316)', fn: () => camPhotoRef.current?.click() },
+    { l: 'Record video', I: VideoIcon, g: 'linear-gradient(135deg,#ec4899,#ef4444)', fn: () => camVideoRef.current?.click() },
     { l: 'Files', I: FileText, g: 'linear-gradient(135deg,#f59e0b,#eab308)', fn: () => fileRef.current?.click() },
     { l: 'Songs', I: Music, g: 'linear-gradient(135deg,#10b981,#14b8a6)', fn: () => audioRef.current?.click() },
     ...(onLocation ? [{ l: 'Location', I: MapPin, g: 'linear-gradient(135deg,#06b6d4,#3b82f6)', fn: () => { onClose(); onLocation(); } }] : []),
@@ -243,7 +245,8 @@ export function AttachSheet({ open, onClose, onPick, onNearbyText, burn, setBurn
         </div>
         {burn && <p style={{ color: '#fbbf24', fontSize: 12, margin: '12px 2px 0' }}>🔥 Your next message burns after the other person opens it once.</p>}
         <input ref={photoRef} type="file" accept="image/*,video/*" hidden onChange={handle('media')} />
-        <input ref={camRef} type="file" accept="image/*,video/*" capture="environment" hidden onChange={handle('media')} />
+        <input ref={camPhotoRef} type="file" accept="image/*" capture="environment" hidden onChange={handle('media')} />
+        <input ref={camVideoRef} type="file" accept="video/*" capture="environment" hidden onChange={handle('media')} />
         <input ref={fileRef} type="file" hidden onChange={handle('file')} />
         <input ref={audioRef} type="file" accept="audio/*" hidden onChange={handle('file')} />
       </div>

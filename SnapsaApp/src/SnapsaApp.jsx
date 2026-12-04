@@ -31,6 +31,7 @@ import { outboxAdd, outboxList, flushOutbox, isNetworkError } from './outbox';
 import * as apiCache from './native/apiCache';
 import { registerForPush, playSnapsaPing } from './native/pushNotifications';
 import SnapsaCallHost from './SnapsaCall';
+import { isChatLocked } from './ChatLock';
 import VoiceDraft from './VoiceDraft';
 import StoriesScreen from './StoriesScreen';
 import PostsScreen from './PostsScreen';
@@ -5122,6 +5123,9 @@ const DiscoverScreen = ({ showToast, onViewProfile }) => {
   const [shopsLoading, setShopsLoading] = useState(false);
   const [shopQ, setShopQ] = useState('');
   const [openStore, setOpenStore] = useState(null); // sellerId
+  const [shopItems, setShopItems] = useState([]);   // single items matching the marketplace search
+  const [itemsLoading, setItemsLoading] = useState(false);
+  const [openProductId, setOpenProductId] = useState(null);
   const debounceRef = useRef(null);
 
   useEffect(() => {
@@ -5141,6 +5145,22 @@ const DiscoverScreen = ({ showToast, onViewProfile }) => {
         .finally(() => setShopsLoading(false));
     }, shopQ ? 300 : 0);
     return () => clearTimeout(t);
+  }, [view, shopQ]);
+
+  useEffect(() => {
+    if (view !== 'Snapsa Marketplace') return;
+    const term = shopQ.trim();
+    if (term.length < 2) { setShopItems([]); setItemsLoading(false); return; }
+    let dead = false;
+    setItemsLoading(true);
+    const t = setTimeout(() => {
+      snapFetch(`/snapsa/marketplace/products?shopsOnly=1&limit=30&q=${encodeURIComponent(term)}`)
+        .then(r => r.ok ? r.json() : null)
+        .then(d => { if (!dead) setShopItems(d?.products || []); })
+        .catch(() => { if (!dead) setShopItems([]); })
+        .finally(() => { if (!dead) setItemsLoading(false); });
+    }, 300);
+    return () => { dead = true; clearTimeout(t); };
   }, [view, shopQ]);
 
   const doSearch = (val) => {
@@ -5276,8 +5296,33 @@ const DiscoverScreen = ({ showToast, onViewProfile }) => {
             {shopQ && <button onClick={()=>setShopQ('')} style={{ background:'none', border:'none', cursor:'pointer' }}><X size={15} style={{ color:S.gray }}/></button>}
           </div>
 
+          {shopQ.trim().length >= 2 && (
+            <div style={{ marginBottom:16 }}>
+              <p style={{ color:'white', fontWeight:800, fontSize:14, margin:'0 0 8px' }}>Items{shopItems.length ? ` (${shopItems.length})` : ''}</p>
+              {itemsLoading && !shopItems.length && <p style={{ color:S.gray, fontSize:12, margin:'4px 0 8px' }}>Searching items in every shop…</p>}
+              {!itemsLoading && shopItems.length === 0 && <p style={{ color:S.gray, fontSize:12, margin:'4px 0 8px' }}>No single items match “{shopQ.trim()}”</p>}
+              <div style={{ display:'grid', gridTemplateColumns:'repeat(2,1fr)', gap:12 }}>
+                {shopItems.map(p => (
+                  <button key={p._id} onClick={()=>{ setOpenProductId(p._id); setOpenStore(p.sellerId); }}
+                    style={{ textAlign:'left', borderRadius:14, overflow:'hidden', background:S.card, border:`1px solid ${S.border}`, cursor:'pointer', padding:0 }}>
+                    <div style={{ aspectRatio:'1', background:'#111', position:'relative' }}>
+                      {p.images?.[0]?.url
+                        ? <img src={mediaHref(p.images[0].url)} alt="" loading="lazy" style={{ width:'100%', height:'100%', objectFit:'cover' }}/>
+                        : <div style={{ width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center' }}><ShoppingBag size={26} style={{ color:'rgba(255,255,255,0.15)' }}/></div>}
+                    </div>
+                    <div style={{ padding:'8px 10px 10px' }}>
+                      <p style={{ color:'white', fontSize:12, fontWeight:700, margin:0, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{p.title}</p>
+                      <p style={{ color:S.pink, fontSize:12, fontWeight:800, margin:'3px 0 0' }}>{p.price} coins</p>
+                      <p style={{ color:S.gray, fontSize:10.5, margin:'3px 0 0', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>🏪 {p.shop?.name || (p.shop?.username ? `@${p.shop.username}` : 'Shop')}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <p style={{ color:'white', fontWeight:800, fontSize:14, margin:'16px 0 8px' }}>Shops</p>
+            </div>
+          )}
           {shopsLoading && <p style={{ color:S.gray, textAlign:'center', padding:20, fontSize:13 }}>Loading Snapsa Marketplace…</p>}
-          {!shopsLoading && shops?.length===0 && (
+          {!shopsLoading && shops?.length===0 && shopItems.length===0 && (
             <div style={{ textAlign:'center', padding:'40px 0' }}>
               <Store size={36} style={{ color:'rgba(255,255,255,0.12)', display:'block', margin:'0 auto 10px' }}/>
               <p style={{ color:S.gray, fontSize:13 }}>No shops found in the Snapsa Marketplace</p>
@@ -5305,7 +5350,7 @@ const DiscoverScreen = ({ showToast, onViewProfile }) => {
 
           {openStore && (
             <div style={{ position:'fixed', inset:0, zIndex:80, background:S.dark }}>
-              <StoreScreen sellerId={openStore} isOwner={false} currentUser={null} showToast={showToast} onBack={()=>setOpenStore(null)}/>
+              <StoreScreen sellerId={openStore} isOwner={false} currentUser={null} showToast={showToast} highlightProductId={openProductId} onBack={()=>{ setOpenStore(null); setOpenProductId(null); }}/>
             </div>
           )}
         </div>
@@ -15519,13 +15564,36 @@ const OwnProfileScreen = ({
   );
 };
 
+// One-line wording for a call event in the chats list (the caller is always the sender of the call bubble)
+const callPreview = (ci, iCalled, name) => {
+  const kind = ci.callType === 'video' ? 'video' : 'voice';
+  const dur = ci.duration ? ` · ${String(Math.floor(ci.duration / 60)).padStart(2, '0')}:${String(ci.duration % 60).padStart(2, '0')}` : '';
+  if (ci.kind === 'attempt') return iCalled ? `📞 You tried to call ${name} but you were offline` : `📞 ${name} tried to call you but they were offline`;
+  if (ci.kind === 'missed') return iCalled ? `📞 You called ${name} · no answer` : `📞 Missed ${kind} call from ${name}`;
+  if (ci.kind === 'declined') return iCalled ? `📞 ${name} declined your ${kind} call` : `📞 You declined ${name}'s ${kind} call`;
+  return `📞 ${kind === 'video' ? 'Video' : 'Voice'} call${dur}`;
+};
+
 const DMThreadsScreen = ({ currentUser, onOpenChat, refreshKey, isActive = true }) => {
   const { t: tr } = useLanguage();
   const [threads, setThreads] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [liveTick, setLiveTick] = useState(0);
+  const [lockedIds, setLockedIds] = useState(() => new Set());   // chats that have a lock: their preview shows ENCRYPTED
   const retriedRef = useRef(false);
+  useEffect(() => {
+    let dead = false;
+    const check = async () => {
+      const ids = threads.map(t => String(t.otherUser?.id || t.otherUser?._id || '')).filter(Boolean);
+      const res = await Promise.all(ids.map(id => isChatLocked(id).catch(() => false)));
+      if (!dead) setLockedIds(new Set(ids.filter((_, i) => res[i])));
+    };
+    check();
+    window.addEventListener('snapsa:chatLockChanged', check);
+    document.addEventListener('visibilitychange', check);
+    return () => { dead = true; window.removeEventListener('snapsa:chatLockChanged', check); document.removeEventListener('visibilitychange', check); };
+  }, [threads]);
   useEffect(() => {
     const h = () => setLiveTick(t => t + 1);
     window.addEventListener('snapsa:realtimeMessage', h);
@@ -15764,18 +15832,31 @@ const DMThreadsScreen = ({ currentUser, onOpenChat, refreshKey, isActive = true 
         // reads like "You reacted 💚 to "I will sort it out"", same as a new
         // message would. Only pink when it's MY message that got reacted to —
         // if I'm the one who reacted, it's not notification-worthy for me.
+        const chatIsLocked = lockedIds.has(String(t.otherUser?.id || t.otherUser?._id || ''));
+        const lastCall = t.lastMessage.type === 'system' && t.lastMessage.callInfo?.kind ? t.lastMessage.callInfo : null;
         const previewNode = rp ? (
           <span style={{ overflow:'hidden', whiteSpace:'nowrap', textOverflow:'ellipsis' }}>
         {rp.reactorIsMe ? 'You' : 
 `@${t.otherUser.authorName}`} reacted {rp.emoji} to 
-{rp.targetType === 'location' ? '📍 Location' :
+{chatIsLocked ? '👻 ENCRYPTED' : rp.targetType === 'location' ? '📍 Location' :
 rp.targetText ? `"${rp.targetText}"` : (rp.targetIsMine ? 'your' : 'their') + ' msg'}
           </span>
         ) : (
           <span style={{ overflow:'hidden', whiteSpace:'nowrap', textOverflow:'ellipsis' }}>
             {t.lastMessage.deletedForEveryone
               ? (lastIsOwn ? 'You deleted this message' : 'This message was deleted')
-              : (t.lastMessage.type==='text' ? renderRich(String(t.lastMessage.text || '').replace(/\s*\n+\s*/g, ' '), { linkColor:'inherit', mentionColor:'inherit' }) : t.lastMessage.type==='location' ? '📍 Location' : `[${t.lastMessage.type}]`)}
+              : chatIsLocked
+                ? '👻 ENCRYPTED'
+                : lastCall
+                  ? callPreview(lastCall, lastIsOwn, t.otherUser?.authorName || 'them')
+                  : (t.lastMessage.type==='text' ? renderRich(String(t.lastMessage.text || '').replace(/\s*\n+\s*/g, ' '), { linkColor:'inherit', mentionColor:'inherit' })
+                    : t.lastMessage.type==='location' ? '📍 Location'
+                    : t.lastMessage.type==='photo' ? '📷 Photo'
+                    : t.lastMessage.type==='video' ? '🎬 Video'
+                    : t.lastMessage.type==='voice' ? '🎤 Voice message'
+                    : t.lastMessage.type==='file' ? '📎 File'
+                    : t.lastMessage.type==='system' ? '🔥 Identity burned'
+                    : `[${t.lastMessage.type}]`)}
           </span>
         );
         return (
@@ -18005,9 +18086,9 @@ snapFetch('/snapsa/me').then(r=>r.ok?r.json():null).then(d=>{
    // ─── Push: ask permission + register this device's FCM token
   useEffect(() => {
     if (!uid || snapsaForceLoggedOut) return;
-    registerForPush((token) => snapFetch('/snapsa/push/register', {
+    registerForPush((token, rich) => snapFetch('/snapsa/push/register', {
       method: 'POST',
-      body: JSON.stringify({ token, platform: 'android' }),
+      body: JSON.stringify({ token, platform: 'android', rich: !!rich }),
     }));
   }, [uid, snapsaForceLoggedOut]);
 
@@ -18536,7 +18617,7 @@ useEffect(() => {
 {activeTab !== 'feed' && <TransferBars floating />}
 {showStories && <StoriesScreen onClose={()=>setShowStories(false)} snapFetch={snapFetch} mediaHref={mediaHref} showToast={showToast} currentUser={currentUser} ownAvatar={snapsaAvatar} StoryViewer={StoryViewer} renderBadge={(g)=><AuthorBadges snapsaTier={g.authorSnapsaTier} size={13} crew={g.crew}/>} />}
 {showPosts && <PostsScreen onClose={()=>setShowPosts(false)} snapFetch={snapFetch} mediaHref={mediaHref} showToast={showToast} currentUser={currentUser} ownName={snapsaName||snapsaUsername} ownAvatar={snapsaAvatar} ownBadges={<AuthorBadges wernTier={currentUser?.tier} snapsaTier={snapsaTier} size={16}/>} renderBadges={(p)=><AuthorBadges wernTier={p.authorTier} snapsaTier={p.authorSnapsaTier} size={14}/>} />}
-<SnapsaCallHost snapFetch={snapFetch} playPing={playSnapsaPing} showToast={showToast}/>
+<SnapsaCallHost snapFetch={snapFetch} playPing={playSnapsaPing} showToast={showToast} selfAvatar={snapsaAvatar} mediaHref={mediaHref}/>
       <BottomNav activeTab={activeTab} onTabChange={handleTabChange} onCreatePress={()=>setShowCreate(true)}
         unreadNotifCount={unreadNotifCount} unreadMsgCount={unreadMsgCount} offlineMode={offlineMode}/>
 

@@ -18,6 +18,17 @@ const nativeRing = async (on) => {
     return true;
   } catch { return false; }
 };
+// Phone audio routing: earpiece by default, loudspeaker only when the person taps Speaker (native Android plugin from android-setup/apply.mjs)
+let _audioPlugin = null;
+const nativeAudio = async (method, args = {}) => {
+  try {
+    const { Capacitor, registerPlugin } = await import('@capacitor/core');
+    if (!Capacitor.isNativePlatform()) return false;
+    if (!_audioPlugin) _audioPlugin = registerPlugin('SnapsaAudio');
+    await _audioPlugin[method](args);
+    return true;
+  } catch { return false; }
+};
 const ATTEMPTS_KEY = 'snapsa_call_attempts';
 const OFFLINE_RING_MS = 10000;
 
@@ -26,12 +37,12 @@ const RING_TIMEOUT_MS = 40000;
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 
-export default function SnapsaCallHost({ snapFetch, playPing, showToast }) {
+export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAvatar, mediaHref }) {
   const [call, setCall] = useState(null);      // what the screen shows
   const [muted, setMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
   const [secs, setSecs] = useState(0);
-  const [speaker, setSpeaker] = useState(true);
+  const [speaker, setSpeaker] = useState(false);   // calls start on the earpiece, not the loudspeaker
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
 
@@ -76,7 +87,8 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast }) {
     pendingIce.current = []; offerSdp.current = null;
     const was = callRef.current;
     callRef.current = null;
-    setMuted(false); setCamOff(false);
+    setMuted(false); setCamOff(false); setSpeaker(false);
+    nativeAudio('stop');
     if (was) {
       playEnd();
       setCall(c => (c ? { ...c, status: 'ended', note: note || 'Call ended' } : c));
@@ -91,6 +103,7 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast }) {
         video: video ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } : false,
       });
       localRef.current = stream; setLocalStream(stream);
+      setSpeaker(false); nativeAudio('start');   // earpiece unless Speaker is tapped
       return stream;
     } catch {
       showToast?.(video ? 'Camera and microphone access is needed for video calls' : 'Microphone access is needed for calls', 'error');
@@ -259,7 +272,8 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast }) {
   return (
     <SnapsaCallScreen call={call} secs={secs} muted={muted} camOff={camOff} speaker={speaker}
       localStream={localStream} remoteStream={remoteStream}
-      onMute={toggleMute} onCamera={toggleCam} onSpeaker={() => setSpeaker(v => !v)}
+      selfAvatar={selfAvatar} mediaHref={mediaHref}
+      onMute={toggleMute} onCamera={toggleCam} onSpeaker={() => { const on = !speaker; setSpeaker(on); nativeAudio('setSpeaker', { on }); }}
       onEnd={hangup} onAnswer={accept} onDecline={decline} />
   );
 }
