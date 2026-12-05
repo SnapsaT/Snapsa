@@ -25,7 +25,7 @@ const ensureJsQR = () => { if (!_jsQRp) _jsQRp = import('jsqr').then(m => { _jsQ
 import { createPortal } from 'react-dom';
 import { listOffline, isNativeApp } from './native/offlineStore';
 import OfflineSyncPanel from './native/OfflineSyncPanel';
-import { useBubbleTheme } from './bubbleTheme';
+import { useBubbleTheme, bubblePair } from './bubbleTheme';
 import { cacheVideoFile, getCachedVideoUrl, isVideoCached, saveFeedSnapshot, loadFeedSnapshot } from './videoCache';
 import { outboxAdd, outboxList, flushOutbox, isNetworkError } from './outbox';
 import * as apiCache from './native/apiCache';
@@ -16045,6 +16045,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
   const [voiceDraft, setVoiceDraft] = useState(null);
   const mediaRef = useRef(null);
   const bubbleTheme = useBubbleTheme();
+  const bubbleColours = bubblePair(bubbleTheme, currentUser?._id || currentUser?.id, chatUser._id || chatUser.id);   // same colours on both phones
   const chatLock = useChatLock(String(chatUser.id || chatUser._id), showToast);
   const [attachOpen, setAttachOpen] = useState(false);
   const [burnNext, setBurnNext] = useState(false);
@@ -16488,7 +16489,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                 style={isMediaOnly
                   ? { position:'relative', borderRadius:12, padding:0, background:'transparent', border:'none', userSelect:'none', touchAction:'pan-y', overflow:'hidden', width:132 }
                   /* Notice we make the card bubble slightly translucent so the background peeks through */
-                  : { position:'relative', background: isOwn ? bubbleTheme.own : bubbleTheme.other, borderRadius: isOwn?'22px 22px 6px 22px':'22px 22px 22px 6px', padding:'10px 16px 7px', border: isOwn?'1px solid rgba(225,130,255,.4)':'1px solid rgba(255,255,255,.1)', boxShadow: isOwn?'0 0 18px rgba(170,0,255,.35)':'0 2px 10px rgba(0,0,0,.4)', userSelect:'none', touchAction:'pan-y', backdropFilter: 'blur(8px)' }}>
+                  : { position:'relative', background: (isOwn ? bubbleColours.mine : bubbleColours.theirs).bg, borderRadius: isOwn?'22px 22px 6px 22px':'22px 22px 22px 6px', padding:'10px 16px 7px', border: (isOwn ? bubbleColours.mine : bubbleColours.theirs).border, boxShadow: (isOwn ? bubbleColours.mine : bubbleColours.theirs).glow, transition:'background 1.5s ease', userSelect:'none', touchAction:'pan-y' }}>
                 {(m.deletedForEveryone || m.deletedForMe) ? (
                   <span style={{ display:'flex', alignItems:'center', gap:6, color:isOwn?'rgba(255,255,255,0.7)':S.gray, fontSize:13.5, fontStyle:'italic' }}>
                     <Trash2 size={13}/>

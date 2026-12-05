@@ -2,20 +2,19 @@
 // Real pitch shifting (the voice gets higher/lower WITHOUT getting faster/slower) for Child / Lady / Man / Presenter / Monster / Alien,
 // plus classic effects (echo, hall, robot, radio, whisper). Output is a small mono WAV.
 export const VOICE_EFFECTS = [
-  // Back to the original three (plus Natural = no effect). The other effects are still coded below, just not offered.
-  { id: 'natural',   label: 'Natural',   emoji: '🎙️' },
-  { id: 'deep',      label: 'Deep',      emoji: '🐻' },
-  { id: 'chipmunk',  label: 'Chipmunk',  emoji: '🐿️' },
-  { id: 'helium',    label: 'Helium',    emoji: '🎈' },
+  { id: 'natural', label: 'Normal', emoji: '🎙️' },
+  { id: 'deep',    label: 'Deep voice', emoji: '🐻' },
+  { id: 'child',   label: 'Child', emoji: '🧒' },
+  { id: 'clear',   label: 'Clear', emoji: '✨' },   // balanced, studio-clean sound: every frequency evened out, professional
 ];
 
 const SR = 24000;                                    // working / output sample rate (plenty for speech, keeps the file small)
 const st = (n) => Math.pow(2, n / 12);               // semitones → ratio
 
 // pitch ratio (voice stays the same speed) + what to do afterwards
-const PITCH = { child: st(6.5), lady: st(3.2), man: st(-3.6), presenter: st(-1.6), monster: st(-8), alien: st(2.5) };
+const PITCH = { deep: st(-4.5), child: st(6.5), lady: st(3.2), man: st(-3.6), presenter: st(-1.6), monster: st(-8), alien: st(2.5) };
 // effects that simply speed the voice up/down (pitch AND speed change, like a tape)
-const TAPE = { deep: st(-5), chipmunk: st(7), helium: 2 };
+const TAPE = { chipmunk: st(7), helium: 2 };
 
 const toWav = (data, rate) => {
   const ab = new ArrayBuffer(44 + data.length * 2);
@@ -99,6 +98,11 @@ export async function applyVoiceEffect(blob, id) {
   if (id === 'presenter') {                              // warm, close, confident "radio presenter"
     const t = chain(src, biq('highpass', 70), biq('lowshelf', 180, 5), biq('peaking', 2800, 3, 0.9), biq('highshelf', 8000, 1.5), comp(), gain(1.35));
     t.connect(out); reverb(t, 0.28, 3.5, 0.12);
+  } else if (id === 'deep') {                             // lower voice, same speed, a little extra body
+    const t = chain(src, biq('lowshelf', 180, 4), biq('highshelf', 6500, -2), comp(), gain(1.2)); t.connect(out);
+  } else if (id === 'clear') {                            // professional clarity: clean the rumble, even out the body, lift the speech, tame hiss and harsh s
+    const t = chain(src, biq('highpass', 85), biq('peaking', 240, -2.5, 0.9), biq('peaking', 3200, 3, 0.9), biq('peaking', 6800, -2, 2), biq('highshelf', 10000, 2), comp(), gain(1.3));
+    t.connect(out);
   } else if (id === 'child') {
     const t = chain(src, biq('highshelf', 3500, 3), gain(1.1)); t.connect(out);
   } else if (id === 'lady') {
@@ -135,5 +139,10 @@ export async function applyVoiceEffect(blob, id) {
   }
   src.start(0);
   const rendered = await off.startRendering();
-  return toWav(rendered.getChannelData(0), SR);
+  const outData = rendered.getChannelData(0);
+  if (id === 'clear') {                                  // level it so quiet voices come out as clear as loud ones
+    let peak = 0; for (let i = 0; i < outData.length; i++) { const a = Math.abs(outData[i]); if (a > peak) peak = a; }
+    if (peak > 0.001) { const k = 0.92 / peak; for (let i = 0; i < outData.length; i++) outData[i] *= k; }
+  }
+  return toWav(outData, SR);
 }
