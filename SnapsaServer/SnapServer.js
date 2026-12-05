@@ -1479,6 +1479,7 @@ async function sendPushToUser(userId, { title, body, data = {}, channelId, ttlMs
     const rows = await SnapsaDeviceToken.find({ userId }).lean();
     if (!rows.length) return;
     const strData = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v ?? '')]));
+    const thumb = snapAbsMedia(data.thumb);   // picture of the post/video the notification is about
     const isCall = data.type === 'incoming_call';
     const plain = isCall ? rows : rows.filter(r => !r.rich);
     const rich = isCall ? [] : rows.filter(r => r.rich);
@@ -1496,14 +1497,14 @@ async function sendPushToUser(userId, { title, body, data = {}, channelId, ttlMs
         tokens,
         notification: { title: String(title || 'Snapsa'), body: String(body || '') },
         data: strData,
-        android: { priority: 'high', ...(ttlMs ? { ttl: ttlMs } : {}), notification: { icon: 'ic_stat_snapsa', color: '#FF2D95', channelId: ch, priority: 'max', defaultVibrateTimings: true, visibility: 'public' } },
+        android: { priority: 'high', ...(ttlMs ? { ttl: ttlMs } : {}), notification: { icon: 'ic_stat_snapsa', color: '#FF2D95', channelId: ch, priority: 'max', defaultVibrateTimings: true, visibility: 'public', ...(thumb && !isCall ? { imageUrl: thumb } : {}) } },
       }), tokens);
     }
     if (rich.length) {
       const tokens = rich.map(r => r.token);
       collect(await admin.messaging().sendEachForMulticast({
         tokens,
-        data: { ...strData, snapsaRich: '1', title: String(title || 'Snapsa'), body: String(body || ''), avatar, channelId: ch },
+        data: { ...strData, snapsaRich: '1', title: String(title || 'Snapsa'), body: String(body || ''), avatar, thumb, channelId: ch },
         android: { priority: 'high', ...(ttlMs ? { ttl: ttlMs } : {}) },
       }), tokens);
     }
@@ -1986,7 +1987,7 @@ async function createSnapNotification(payload) {
   sendPushToUser(payload.recipientId, {
     title: payload.title,
     body: payload.body || '',
-    data: { type: payload.type || '', notificationId: doc._id, ...(payload.senderId ? { senderId: payload.senderId } : {}) },
+    data: { type: payload.type || '', notificationId: doc._id, ...(payload.senderId ? { senderId: payload.senderId } : {}), ...(payload.data?.thumbUrl ? { thumb: payload.data.thumbUrl } : {}) },
   });
   return doc;
 }
