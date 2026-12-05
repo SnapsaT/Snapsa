@@ -449,11 +449,13 @@ public class SnapsaMessagingService extends FirebaseMessagingService {
   private Bitmap appLogo() {
     int id = getResources().getIdentifier("ic_snapsa_logo", "drawable", getPackageName());
     if (id != 0) { Bitmap logo = BitmapFactory.decodeResource(getResources(), id); if (logo != null) return logo; }
-    android.graphics.drawable.Drawable dr = getPackageManager().getApplicationIcon(getPackageName());
-    int s = 192;
-    Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
-    Canvas c = new Canvas(b); dr.setBounds(0, 0, s, s); dr.draw(c);
-    return circle(b);
+    try {
+      android.graphics.drawable.Drawable dr = getPackageManager().getApplicationIcon(getPackageName());
+      int s = 192;
+      Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+      Canvas c = new Canvas(b); dr.setBounds(0, 0, s, s); dr.draw(c);
+      return circle(b);
+    } catch (Exception e) { return null; }
   }
 
   private static Bitmap download(String url, int target) throws Exception {
