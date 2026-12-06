@@ -20,17 +20,17 @@ const HOPS = env('FW_PROXY_HOPS', 1);
 
 /* ───────── what the admin can switch ───────── */
 export const GROUPS = [
-  { id: 'ping',     label: 'Ping / health check', desc: 'Lets Render and uptime tools see that the server is alive. Switching it off makes the site look dead from outside — and Render may restart it.', danger: true, defPerMin: 0 },
-  { id: 'signup',   label: 'Sign up', desc: 'Creating new accounts (and the username check).', defPerMin: 6 },
-  { id: 'signin',   label: 'Sign in', desc: 'Logging in (challenge + verify). People who are already signed in keep working.', danger: true, defPerMin: 30 },
-  { id: 'fetch',    label: 'Fetch / reading', desc: 'Everything that only reads: feeds, videos, profiles, search, music, posts. Off = the whole app shows nothing.', danger: true, defPerMin: 0 },
-  { id: 'write',    label: 'Interact (like, comment, follow …)', desc: 'Likes, comments, follows, reports, profile changes and everything else that writes.', defPerMin: 0 },
-  { id: 'upload',   label: 'Uploads', desc: 'Videos, stories, posts with media, sounds, avatars.', defPerMin: 0 },
-  { id: 'messages', label: 'Messages & groups', desc: 'Direct messages and group chats.', defPerMin: 0 },
-  { id: 'calls',    label: 'Calls & live', desc: 'Voice / video calls and live streams.', defPerMin: 0 },
-  { id: 'wallet',   label: 'Wallet, store & payments', desc: 'Coins, withdrawals, purchases, payment webhooks.', defPerMin: 0 },
-  { id: 'media',    label: 'Media files', desc: 'Picture / video / audio files served by the server.', defPerMin: 0 },
-  { id: 'ws',       label: 'Live connection (WebSocket)', desc: 'Real-time updates and instant message delivery.', danger: true, defPerMin: 0 },
+  { id: 'ping', silent: true,     label: 'Ping / health check', desc: 'Lets Render and uptime tools see that the server is alive. Switching it off makes the site look dead from outside — and Render may restart it.', danger: true, defPerMin: 0 },
+  { id: 'signup', defMsg: 'Sign up is not available in your country. Please contact support.',   label: 'Sign up', desc: 'Creating new accounts (and the username check).', defPerMin: 6 },
+  { id: 'signin', defMsg: 'SIGN IN IS CURRENTLY NOT AVAILABLE. Our technical team is solving the issue.',   label: 'Sign in', desc: 'Logging in (challenge + verify). People who are already signed in keep working.', danger: true, defPerMin: 30 },
+  { id: 'fetch', defMsg: 'Snapsa is temporarily unavailable. Our technical team is working on it.',    label: 'Fetch / reading', desc: 'Everything that only reads: feeds, videos, profiles, search, music, posts. Off = the whole app shows nothing.', danger: true, defPerMin: 0 },
+  { id: 'write', defMsg: 'This action is temporarily unavailable. Please try again later.',    label: 'Interact (like, comment, follow …)', desc: 'Likes, comments, follows, reports, profile changes and everything else that writes.', defPerMin: 0 },
+  { id: 'upload', defMsg: 'Uploads are temporarily unavailable. Please try again later.',   label: 'Uploads', desc: 'Videos, stories, posts with media, sounds, avatars.', defPerMin: 0 },
+  { id: 'messages', defMsg: 'Messages are temporarily unavailable. Our technical team is working on it.', label: 'Messages & groups', desc: 'Direct messages and group chats.', defPerMin: 0 },
+  { id: 'calls', defMsg: 'Calls and live are temporarily unavailable. Please try again later.',    label: 'Calls & live', desc: 'Voice / video calls and live streams.', defPerMin: 0 },
+  { id: 'wallet', defMsg: 'The wallet and store are temporarily unavailable. Please try again later.',   label: 'Wallet, store & payments', desc: 'Coins, withdrawals, purchases, payment webhooks.', defPerMin: 0 },
+  { id: 'media', silent: true,    label: 'Media files', desc: 'Picture / video / audio files served by the server.', defPerMin: 0 },
+  { id: 'ws', silent: true,       label: 'Live connection (WebSocket)', desc: 'Real-time updates and instant message delivery.', danger: true, defPerMin: 0 },
 ];
 const GROUP_IDS = new Set(GROUPS.map(g => g.id));
 export const DEFAULT_FEEDS = [
@@ -45,7 +45,7 @@ export const defaultConfig = () => ({
   strictProtocol: true,
   hostCheck: false, allowedHosts: [],
   dropStyle: 'blackhole',                                   // 'blackhole' = silent (recommended) | 'reset' = close at once
-  groups: Object.fromEntries(GROUPS.map(g => [g.id, { on: true, perMin: g.defPerMin }])),
+  groups: Object.fromEntries(GROUPS.map(g => [g.id, { on: true, perMin: g.defPerMin, msg: g.defMsg || '' }])),
   ips: { enabled: true, signatures: true, behavior: true, banStrikes: 12, banMinutes: 60, loginFailsToBan: 15 },
   intel: { enabled: true, feeds: DEFAULT_FEEDS.map(f => ({ ...f })), customBlock: [], customAllow: [] },
 });
@@ -76,7 +76,7 @@ const clean = (inp, base) => {   // turn whatever the admin screen sends into a 
   d.defaultDeny = b(inp.defaultDeny, d.defaultDeny); d.strictProtocol = b(inp.strictProtocol, d.strictProtocol); d.hostCheck = b(inp.hostCheck, d.hostCheck);
   if (Array.isArray(inp.allowedHosts)) d.allowedHosts = inp.allowedHosts.map(x => String(x).trim().toLowerCase()).filter(x => /^[a-z0-9.-]{3,100}$/.test(x)).slice(0, 20);
   if (inp.dropStyle === 'blackhole' || inp.dropStyle === 'reset') d.dropStyle = inp.dropStyle;
-  if (inp.groups && typeof inp.groups === 'object') for (const id of GROUP_IDS) { const g = inp.groups[id]; if (g) d.groups[id] = { on: b(g.on, d.groups[id].on), perMin: n(g.perMin, d.groups[id].perMin, 0, 10000) }; }
+  if (inp.groups && typeof inp.groups === 'object') for (const id of GROUP_IDS) { const g = inp.groups[id]; if (g) d.groups[id] = { on: b(g.on, d.groups[id].on), perMin: n(g.perMin, d.groups[id].perMin, 0, 10000), msg: (typeof g.msg === 'string' ? g.msg.replace(/[<>]/g, '').trim().slice(0, 200) : d.groups[id].msg) || d.groups[id].msg }; }
   if (inp.ips) { const i = inp.ips; d.ips = { enabled: b(i.enabled, d.ips.enabled), signatures: b(i.signatures, d.ips.signatures), behavior: b(i.behavior, d.ips.behavior), banStrikes: n(i.banStrikes, d.ips.banStrikes, 3, 200), banMinutes: n(i.banMinutes, d.ips.banMinutes, 1, 1440), loginFailsToBan: n(i.loginFailsToBan, d.ips.loginFailsToBan, 3, 200) }; }
   if (inp.intel) {
     const i = inp.intel; d.intel.enabled = b(i.enabled, d.intel.enabled);
@@ -263,7 +263,19 @@ export function createSnapsaFirewall({ log = console } = {}) {
       // rule switches (the admin screen's own routes can never be switched off)
       if (group !== 'admin') {
         const g = cfg.groups[group];
-        if (g && !g.on) { stats.rules++; return drop(req, res, ip, `rule off: ${group}`); }
+        if (g && !g.on && req.method !== 'OPTIONS') {
+          stats.rules++;
+          const def = GROUPS.find(x => x.id === group);
+          if (def && !def.silent) {
+            // a switched-off part answers politely instead of going silent, so the person sees why (the app shows this text)
+            note(ip, `rule off: ${group}`, 'answered with message');
+            const text = g.msg || def.defMsg || 'Temporarily unavailable.';
+            const origin = req.headers.origin;
+            if (origin) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Access-Control-Allow-Credentials', 'true'); res.setHeader('Vary', 'Origin'); }
+            return res.status(403).json({ error: text, message: text, code: 'FW_OFF', group });
+          }
+          return drop(req, res, ip, `rule off: ${group}`);
+        }
         if (g && g.perMin > 0 && !local && grpLimit(ip, group, g.perMin)) { stats.rules++; strike(ip, 1, `too many ${group} requests`); return drop(req, res, ip, `limit: ${group}`); }
       }
     }
