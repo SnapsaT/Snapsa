@@ -15119,6 +15119,14 @@ const DMMediaViewer = ({ media, onClose, showToast }) => {
   );
 };
 
+const ghostLeftLabel = (exp, now) => {
+  const ms = new Date(exp).getTime() - (now || Date.now());
+  if (ms <= 0) return 'gone';
+  const m = Math.ceil(ms / 60000);
+  if (m < 60) return m + 'm';
+  const h = Math.ceil(ms / 3600000);
+  return h < 48 ? h + 'h' : Math.ceil(ms / 86400000) + 'd';
+};
 const MESSAGE_REACTIONS = ['😍', '😆', '😲', '❤️', '💯', '👍', '👎', '✌🏻', '🤷\u200d♂️'];
 
 const OwnProfileScreen = ({
@@ -15845,6 +15853,8 @@ rp.targetText ? `"${rp.targetText}"` : (rp.targetIsMine ? 'your' : 'their') + ' 
           <span style={{ overflow:'hidden', whiteSpace:'nowrap', textOverflow:'ellipsis' }}>
             {t.lastMessage.deletedForEveryone
               ? (lastIsOwn ? 'You deleted this message' : 'This message was deleted')
+              : t.lastMessage.unsent
+                ? '👻 Message put on ghost mode'
               : chatIsLocked
                 ? '👻 ENCRYPTED'
                 : lastCall
@@ -16060,6 +16070,14 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
   const recCancelledRef = useRef(false);
   const hadMessagesRef = useRef(false);
   const [seenPopupAt, setSeenPopupAt] = useState(null);
+  const [editingMsg, setEditingMsg] = useState(null);      // message being edited (only while unseen)
+  const [ghostHours, setGhostHours] = useState(0);         // chat ghost mode: 0 = off
+  const [ghostOpen, setGhostOpen] = useState(false);
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => { const i = setInterval(() => setNowTick(Date.now()), 30000); return () => clearInterval(i); }, []);
+  useEffect(() => {
+    snapFetch(`/snapsa/messages/${chatUser.id || chatUser._id}/ghost`).then(r => r.ok ? r.json() : null).then(d => d && setGhostHours(d.hours || 0)).catch(() => {});
+  }, [chatUser?.id, chatUser?._id]);
     const [pending, setPending] = useState([]);
   useEffect(() => {
     const otherId = String(chatUser.id || chatUser._id);
@@ -16130,7 +16148,8 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
   // A burned identity: the old thread is read-only. "Start a new chat" opens a fresh thread (only messages after the burn).
   const lastBurnIdx = messages.reduce((a, m, i) => (m.type === 'system' && !m.callInfo?.kind) ? i : a, -1);
   const peerBurned = lastBurnIdx >= 0 && !chatUser?.fresh;
-  const shownMessages = (chatUser?.fresh && lastBurnIdx >= 0) ? messages.slice(lastBurnIdx + 1) : messages;
+  const shownMessages = ((chatUser?.fresh && lastBurnIdx >= 0) ? messages.slice(lastBurnIdx + 1) : messages)
+    .filter(m => !m.expiresAt || new Date(m.expiresAt).getTime() > nowTick);   // ghost-mode messages vanish on time
   
   useEffect(() => {
     const h = (e) => {
@@ -16167,7 +16186,36 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
     return () => window.removeEventListener('snapsa:dmDeleted', h);
   }, []);
 
+    const saveEdit = async () => {
+    const m = editingMsg, t = text.trim();
+    if (!m || !t) return;
+    setEditingMsg(null); setText('');
+    if (t === m.text) return;
+    setMessages(prev => prev.map(x => x._id === m._id ? { ...x, text: t, editedAt: new Date().toISOString() } : x));
+    try {
+      const res = await snapFetch(`/snapsa/messages/message/${m._id}`, { method: 'PATCH', body: JSON.stringify({ text: t }) });
+      if (!res.ok) { const err = await res.json().catch(() => ({})); showToast?.(err.code === 'SEEN' ? 'They already saw it, so it can no longer be edited' : (err.error || 'Could not edit the message'), 'error'); load(); }
+    } catch { load(); showToast?.('Could not edit the message', 'error'); }
+  };
+  const unsendMessage = async (m) => {
+    setLongPressMsg(null);
+    setMessages(prev => prev.map(x => x._id === m._id ? { ...x, unsent: true, text: '', mediaUrl: null, reactions: [] } : x));
+    try {
+      const res = await snapFetch(`/snapsa/messages/message/${m._id}/unsend`, { method: 'POST' });
+      if (!res.ok) { const err = await res.json().catch(() => ({})); showToast?.(err.code === 'SEEN' ? 'They already saw it, so it can no longer be unsent. You can still delete it for everyone' : (err.error || 'Could not unsend'), 'error'); load(); }
+    } catch { load(); showToast?.('Could not unsend the message', 'error'); }
+  };
+  const setGhost = async (h) => {
+    setGhostOpen(false);
+    const before = ghostHours; setGhostHours(h);
+    try {
+      const res = await snapFetch(`/snapsa/messages/${chatUser.id || chatUser._id}/ghost`, { method: 'PUT', body: JSON.stringify({ hours: h }) });
+      if (!res.ok) throw new Error('x');
+      showToast?.(h ? `👻 Ghost mode on. Your new messages vanish after ${h === 168 ? '1 week' : h + ' hours'}` : 'Ghost mode off', 'info');
+    } catch { setGhostHours(before); showToast?.('Could not change ghost mode', 'error'); }
+  };
     const send = async (opts={}) => {
+    if (editingMsg && !opts.file) return saveEdit();
     if (!text.trim() && !opts.file) return;
     const fd = new FormData();
     if (opts.file) fd.append('media', opts.file);
@@ -16395,6 +16443,9 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
         </div>
         {!chatUser?.isSystemAccount && (
           <div style={{ marginLeft:'auto', display:'flex', alignItems:'center', gap:4 }}>
+ <button aria-label="Ghost mode" onClick={()=>setGhostOpen(true)} style={{ background:'none', border:'none', cursor:'pointer', padding:6, lineHeight:1 }}>
+              <span style={{ fontSize:19, opacity: ghostHours ? 1 : .7, filter: ghostHours ? 'drop-shadow(0 0 6px #c21bff)' : 'grayscale(1) brightness(1.7)' }}>👻</span>
+            </button>
  <button aria-label="Chat lock" onClick={chatLock.openMenu} style={{ background:'none', border:'none', cursor:'pointer', padding:6 }}>
               {chatLock.locked ? <Lock size={19} style={{ color:'#4ade80' }}/> : <Unlock size={19} style={{ color:'white' }}/>}
             </button>
@@ -16412,6 +16463,12 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
           </div>
         )}
       </div>
+
+      {ghostHours > 0 && !chatUser?.isSystemAccount && (
+        <div onClick={()=>setGhostOpen(true)} style={{ position:'relative', zIndex:1, cursor:'pointer', textAlign:'center', padding:'6px 12px', fontSize:12, fontWeight:700, color:'#e7c6ff', background:'rgba(120,0,200,.22)' }}>
+          👻 Ghost mode on: your messages vanish after {ghostHours === 168 ? '1 week' : ghostHours + ' hours'}
+        </div>
+      )}
 
       {voiceDraft && (
         <VoiceDraft blob={voiceDraft.blob} ext={voiceDraft.ext} duration={voiceDraft.duration}
@@ -16475,7 +16532,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
           const isOwn = m.senderId?.toString() === (currentUser?._id || currentUser?.id)?.toString();
           const status = (m.type==='voice' && m.listenedAt) ? 'listened' : (m.status || (m.readAt ? 'read' : m.deliveredAt ? 'delivered' : 'sent'));
           const lockedHide = chatLock.hidden && !(m.deletedForEveryone || m.deletedForMe);
-          const isMediaOnly = (m.type === 'photo' || m.type === 'video') && !m.burn && !lockedHide;
+          const isMediaOnly = (m.type === 'photo' || m.type === 'video') && !m.burn && !lockedHide && !m.unsent;
           return (
             <div key={m._id} style={{ alignSelf: isOwn?'flex-end':'flex-start', maxWidth:'75%' }}
               onMouseDown={()=>startLongPress(m)} onMouseUp={cancelLongPress} onMouseLeave={cancelLongPress}
@@ -16497,6 +16554,8 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                       ? (isOwn ? 'You deleted this message for everyone' : `${chatUser.authorName || chatUser.username} deleted this message for everyone`)
                       : 'You deleted this message for you'}
                   </span>
+                ) : m.unsent ? (
+                  <span style={{ display:'flex', alignItems:'center', gap:6, color:'rgba(255,255,255,0.85)', fontSize:12.5, fontWeight:800, letterSpacing:.4, padding:'2px 0 4px' }}>👻 MESSAGE WAS PUT ON GHOST MODE BY SENDER</span>
                 ) : lockedHide ? (
                   <span style={{ color:'white', fontSize:14, fontWeight:800, letterSpacing:.6, display:'flex', alignItems:'center', gap:6, padding:'2px 0 4px' }}>👻 ENCRYPTED</span>
                 ) : (<>
@@ -16575,6 +16634,8 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                 {/* time + read ticks sit inside the bubble (text and voice); photos/videos keep them underneath */}
                 {!isMediaOnly && (
                   <div style={{ display:'flex', justifyContent:'flex-end', alignItems:'center', gap:5, marginTop:3 }}>
+                    {m.expiresAt && <span style={{ color:'rgba(255,255,255,.72)', fontSize:11 }}>👻 {ghostLeftLabel(m.expiresAt, nowTick)}</span>}
+                    {m.editedAt && <span style={{ color:'rgba(255,255,255,.72)', fontSize:11, fontStyle:'italic' }}>edited</span>}
                     <span style={{ color:'rgba(255,255,255,.72)', fontSize:11.5 }}>{formatMsgTime(m.createdAt)}</span>
                     {isOwn && <MsgStatusMoon status={status} readAt={m.readAt} onTapRead={() => setSeenPopupAt({ readAt: m.readAt, listenedAt: m.listenedAt, voice: m.type==='voice' })}/>}
                   </div>
@@ -16603,6 +16664,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                 );
               })()}
               <div style={{ display: (isMediaOnly || m.deletedForEveryone || m.deletedForMe) ? 'flex' : 'none', justifyContent: isOwn ? 'flex-end' : 'flex-start', alignItems:'center', gap:5, marginTop: m.reactions?.length ? 10 : 2, padding: isOwn ? '0 2px 0 0' : '0 0 0 2px' }}>
+                {m.expiresAt && <span style={{ color:'rgba(255,255,255,0.5)', fontSize:10 }}>👻 {ghostLeftLabel(m.expiresAt, nowTick)}</span>}
                 <span style={{ color:'rgba(255,255,255,0.35)', fontSize:10, textShadow:'0 1px 2px rgba(0,0,0,0.8)' }}>{formatMsgTime(m.createdAt)}</span>
                 {isOwn && <MsgStatusMoon status={status} readAt={m.readAt} onTapRead={() => setSeenPopupAt({ readAt: m.readAt, listenedAt: m.listenedAt, voice: m.type==='voice' })}/>}
               </div>
@@ -16612,6 +16674,16 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
         <div ref={endRef}/>
       </div>
       
+      {editingMsg && (
+        <div style={{ position:'relative', zIndex:1, display:'flex', alignItems:'center', gap:8, margin:'0 14px', padding:'8px 12px', borderRadius:'14px 14px 0 0', background:'rgba(12,7,24,.95)', border:'1px solid rgba(177,0,255,.5)', borderBottom:'none' }}>
+          <span style={{ fontSize:14 }}>✏️</span>
+          <div style={{ flex:1, minWidth:0 }}>
+            <div style={{ color:'#e7c6ff', fontSize:12, fontWeight:800 }}>Editing message</div>
+            <div style={{ color:S.gray, fontSize:12, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{editingMsg.text}</div>
+          </div>
+          <button aria-label="Cancel edit" onClick={()=>{ setEditingMsg(null); setText(''); }} style={{ background:'none', border:'none', cursor:'pointer', padding:4 }}><X size={18} style={{ color:S.gray }}/></button>
+        </div>
+      )}
       {/* INPUT BAR */}
       {(chatUser?.isSystemAccount || peerBurned) ? (
         <div style={{ display:'flex', alignItems:'center', justifyContent:'center', gap:8, padding:'14px', borderTop:`1px solid ${S.border}`, position:'relative', zIndex:1, background:'rgba(11,11,20,0.8)', backdropFilter:'blur(12px)' }}>
@@ -16691,6 +16763,30 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                 <span style={{ color:'white', fontWeight:600, fontSize:14 }}>{tr('moderation.reportMessage')}</span>
               </button>
             )}
+            {(() => {
+              const m = longPressMsg;
+              const canChange = String(m.senderId) === String(myId) && !m.readAt && !m.listenedAt && !m._tmp && !m.unsent && !m.burn && m.status !== 'read';
+              if (!canChange) return null;
+              return (<>
+                {m.type === 'text' && !m.callInfo?.kind && (
+                  <button onClick={()=>{ setLongPressMsg(null); setEditingMsg(m); setText(m.text || ''); }}
+                    style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 20px', background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
+                    <span style={{ fontSize:18, width:18, textAlign:'center' }}>✏️</span>
+                    <span style={{ color:'white', fontWeight:600, fontSize:14 }}>Edit</span>
+                  </button>
+                )}
+                {m.type !== 'location' && m.type !== 'system' && (
+                  <button onClick={()=>unsendMessage(m)}
+                    style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 20px', background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
+                    <span style={{ fontSize:18, width:18, textAlign:'center' }}>👻</span>
+                    <span style={{ display:'flex', flexDirection:'column' }}>
+                      <span style={{ color:'white', fontWeight:600, fontSize:14 }}>Unsend</span>
+                      <span style={{ color:S.gray, fontSize:11.5 }}>Leaves a ghost note. Only works until they see it</span>
+                    </span>
+                  </button>
+                )}
+              </>);
+            })()}
             <button onClick={()=>{ setDeleteChoiceMsg(longPressMsg); setLongPressMsg(null); }}
               style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 20px', background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
               <Trash2 size={18} style={{ color:'#ef4444' }}/>
@@ -16700,6 +16796,30 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
               style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 20px', background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
               <X size={18} style={{ color:S.gray }}/>
               <span style={{ color:S.gray, fontWeight:600, fontSize:14 }}>Cancel</span>
+            </button>
+          </div>
+        </div>
+      )}
+      {ghostOpen && (
+        <div onClick={()=>setGhostOpen(false)} style={{ position:'fixed', inset:0, zIndex:700, background:'rgba(0,0,0,0.6)', display:'flex', alignItems:'flex-end', justifyContent:'center' }}>
+          <div onClick={e=>e.stopPropagation()} style={{ width:'100%', maxWidth:480, background:S.card, borderTopLeftRadius:16, borderTopRightRadius:16, padding:'8px 0 24px' }}>
+            <div style={{ width:36, height:4, borderRadius:999, background:S.border, margin:'0 auto 8px' }}/>
+            <p style={{ color:'white', fontWeight:800, fontSize:15, textAlign:'center', margin:'6px 20px 4px' }}>👻 Ghost mode</p>
+            <p style={{ color:S.gray, fontSize:12, textAlign:'center', padding:'0 24px 14px', borderBottom:`1px solid ${S.border}`, marginBottom:6 }}>
+              While it is on, every message you send in this chat disappears after the time you pick. Messages sent with it off never disappear.
+            </p>
+            {[[0,'Off'],[12,'12 hours'],[24,'24 hours'],[48,'48 hours'],[168,'1 week']].map(([h, label]) => (
+              <button key={h} onClick={()=>setGhost(h)}
+                style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 20px', background: ghostHours === h ? 'rgba(194,27,255,.16)' : 'none', border:'none', cursor:'pointer', textAlign:'left' }}>
+                <span style={{ fontSize:18, width:18, textAlign:'center' }}>{h ? '👻' : '🚫'}</span>
+                <span style={{ color:'white', fontWeight: ghostHours === h ? 800 : 600, fontSize:14, flex:1 }}>{label}</span>
+                {ghostHours === h && <Check size={18} style={{ color:'#4ade80' }}/>}
+              </button>
+            ))}
+            <button onClick={()=>setGhostOpen(false)}
+              style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 20px', background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
+              <X size={18} style={{ color:S.gray }}/>
+              <span style={{ color:S.gray, fontWeight:600, fontSize:14 }}>Close</span>
             </button>
           </div>
         </div>
@@ -18121,6 +18241,8 @@ snapFetch('/snapsa/me').then(r=>r.ok?r.json():null).then(d=>{
           window.dispatchEvent(new CustomEvent('snapsa:dmBurned', { detail: msg }));
         } else if (msg.type === 'snapsa_group') {
           window.dispatchEvent(new CustomEvent('snapsa:groupUpdate', { detail: msg }));
+        } else if (msg.type === 'snapsa_dm_updated') {
+          window.dispatchEvent(new CustomEvent('snapsa:realtimeMessage', { detail: msg }));
         } else if (msg.type === 'snapsa_dm_deleted') {
           window.dispatchEvent(new CustomEvent('snapsa:dmDeleted', { detail: msg }));
         } else if (msg.type === 'snapsa_loc') {
