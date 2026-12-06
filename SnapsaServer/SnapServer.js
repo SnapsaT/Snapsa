@@ -775,6 +775,10 @@ const snapsaMessageSchema = new mongoose.Schema({
   deletedForUserIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   deletedForEveryone: { type: Boolean, default: false },
   deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  editedAt: { type: Date, default: null },     // the sender edited the text (only possible before it is seen)
+  unsent: { type: Boolean, default: false },   // the sender put it on ghost mode (unsent) before it was seen
+  unsentAt: { type: Date, default: null },
+  expiresAt: { type: Date, default: null },    // chat ghost mode: the message removes itself at this time
   storySnapshot: {
     thumbUrl: { type: String, default: null },
     authorName: { type: String, default: null },
@@ -794,6 +798,7 @@ const snapsaMessageSchema = new mongoose.Schema({
   }],
 }, { timestamps: true, collection: 'snapsa_messages' });
 snapsaMessageSchema.index({ chatId: 1, createdAt: 1 });
+snapsaMessageSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });   // ghost-mode messages are swept once their time is up
 snapsaMessageSchema.plugin(snapsaFieldCrypto, { fields: ['text', 'mediaFile'] }); // DMs are stored encrypted (must stay ABOVE the post('save') below)
 snapsaMessageSchema.post('save', function (doc) {
   snapsaDecryptDoc(doc, ['text', 'mediaFile']); // the live push below must carry readable text
@@ -2535,6 +2540,7 @@ app.get('/snapsa/messages/threads/list', snapAuth, async (req, res) => {
         $match: {
           $or: [{ senderId: uid }, { receiverId: uid }],
           $nor: [{ hideFromSender: true, senderId: uid }],
+          $and: [{ $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] }],
         }
       },
       { $sort: { createdAt: -1 } },
@@ -2573,7 +2579,7 @@ app.get('/snapsa/messages/threads/list', snapAuth, async (req, res) => {
     
     const unreadByChat = new Map();
     const unreadRows = await SnapsaMessage.aggregate([
-      { $match: { receiverId: uid, readAt: null } },
+      { $match: { receiverId: uid, readAt: null, $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }], unsent: { $ne: true } } },
       { $group: { _id: '$chatId', count: { $sum: 1 } } },
     ]);
     for (const r of unreadRows) unreadByChat.set(String(r._id), r.count);
@@ -2586,8 +2592,8 @@ app.get('/snapsa/messages/threads/list', snapAuth, async (req, res) => {
           unreadCount: unreadByChat.get(String(t._id)) || 0,
           lastMessage: {
             ...t.lastMessage,
-            mediaUrl: (t.lastMessage.deletedForEveryone || t.lastMessage.burn) ? null : mediaUrl(req, t.lastMessage.mediaFile),
-            text: t.lastMessage.deletedForEveryone ? '' : t.lastMessage.burn ? '🔥 Burn message' : t.lastMessage.type === 'location' ? '📍 Location' : t.lastMessage.text,
+            mediaUrl: (t.lastMessage.deletedForEveryone || t.lastMessage.unsent || t.lastMessage.burn) ? null : mediaUrl(req, t.lastMessage.mediaFile),
+            text: (t.lastMessage.deletedForEveryone || t.lastMessage.unsent) ? '' : t.lastMessage.burn ? '🔥 Burn message' : t.lastMessage.type === 'location' ? '📍 Location' : t.lastMessage.text,
             status: snapMsgStatus(t.lastMessage),
           },
         };
@@ -2716,8 +2722,14 @@ app.post('/snapsa/messages/:userId', snapAuth, uploadLimiter, uploadMessageMedia
         }
       } catch {}
     }
+    let ghostExpires = null;
+    try {
+      const gs = await SnapsaChatGhost.findOne({ userId: req.userId, chatId }).lean();
+      if (gs && gs.hours > 0) ghostExpires = new Date(Date.now() + gs.hours * 3600000);
+    } catch {}
     const msg = await SnapsaMessage.create({
       chatId, senderId: req.userId, receiverId: req.params.userId,
+      expiresAt: ghostExpires,
       type, text: req.body.text || '', mediaFile, duration: Number(req.body.duration) || 0,
       fileName: type === 'file' ? String(req.file.originalname || 'file').slice(0, 120) : '', fileSize: type === 'file' ? req.file.size : 0,
       burn: req.body.burn === 'true' || req.body.burn === '1',
@@ -2906,7 +2918,8 @@ app.get('/snapsa/messages/:userId', snapAuth, async (req, res) => {
     const chatState = await SnapsaChatState.findOne({ userId: req.userId, chatId }).lean();
     const msgQuery = chatState?.clearedAt ? { chatId, createdAt: { $gt: chatState.clearedAt } } : { chatId };
     // newest 200, then put back in reading order (it used to load the OLDEST 200)
-    const messages = (await SnapsaMessage.find(msgQuery).sort({ createdAt: -1 }).limit(200).lean()).reverse();
+    const notExpired = { $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] };
+    const messages = (await SnapsaMessage.find({ $and: [msgQuery, notExpired] }).sort({ createdAt: -1 }).limit(200).lean()).reverse();
     
     const visible = messages.filter(m => !(m.hideFromSender && String(m.senderId) === String(req.userId))).map(snapLocOverlay);
     res.json({
@@ -3013,6 +3026,65 @@ app.delete('/snapsa/messages/message/:messageId', snapAuthRequired, async (req, 
     }
     res.json({ success: true, scope });
   } catch (error) { res.status(500).json({ error: error.message }); }
+});
+
+
+// ═════════ Edit / unsend (only while the other person has NOT seen it) + per-chat ghost mode ═════════
+const snapsaChatGhostSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  chatId: { type: String, required: true },
+  hours: { type: Number, default: 0 },   // 0 = off. Messages THIS user sends in this chat disappear after this many hours.
+}, { timestamps: true, collection: 'snapsa_chat_ghost' });
+snapsaChatGhostSchema.index({ userId: 1, chatId: 1 }, { unique: true });
+const SnapsaChatGhost = mongoose.models.SnapsaChatGhost || mongoose.model('SnapsaChatGhost', snapsaChatGhostSchema);
+const GHOST_HOURS = [0, 12, 24, 48, 168];
+
+app.get('/snapsa/messages/:userId/ghost', snapAuthRequired, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ error: 'Invalid chat partner' });
+    const g = await SnapsaChatGhost.findOne({ userId: req.userId, chatId: buildSnapChatId(req.userId, req.params.userId) }).lean();
+    res.json({ hours: g?.hours || 0 });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.put('/snapsa/messages/:userId/ghost', snapAuthRequired, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ error: 'Invalid chat partner' });
+    const hours = Number(req.body?.hours) || 0;
+    if (!GHOST_HOURS.includes(hours)) return res.status(400).json({ error: 'Choose off, 12, 24, 48 hours or a week' });
+    await SnapsaChatGhost.updateOne({ userId: req.userId, chatId: buildSnapChatId(req.userId, req.params.userId) }, { $set: { hours } }, { upsert: true });
+    res.json({ success: true, hours });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+const snapMsgOwnUnseen = async (req, res) => {
+  const msg = await SnapsaMessage.findById(req.params.messageId);
+  if (!msg) { res.status(404).json({ error: 'Message not found' }); return null; }
+  if (String(msg.senderId) !== String(req.userId)) { res.status(403).json({ error: 'Only the sender can do this' }); return null; }
+  if (msg.deletedForEveryone || msg.unsent) { res.status(409).json({ error: 'This message is already gone' }); return null; }
+  if (msg.readAt || msg.listenedAt) { res.status(409).json({ error: 'They already saw this message', code: 'SEEN' }); return null; }
+  return msg;
+};
+app.patch('/snapsa/messages/message/:messageId', snapAuthRequired, async (req, res) => {
+  try {
+    const msg = await snapMsgOwnUnseen(req, res); if (!msg) return;
+    if (msg.type !== 'text' || msg.burn || msg.callInfo?.kind) return res.status(400).json({ error: 'Only text messages can be edited' });
+    const text = String(req.body?.text || '').trim().slice(0, 4000);
+    if (!text) return res.status(400).json({ error: 'The message can not be empty' });
+    msg.text = text; msg.editedAt = new Date();
+    await msg.save();
+    broadcastToUser(String(msg.receiverId), { type: 'snapsa_dm_updated', chatId: msg.chatId, messageId: msg._id });
+    res.json({ success: true, text, editedAt: msg.editedAt });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/snapsa/messages/message/:messageId/unsend', snapAuthRequired, async (req, res) => {
+  try {
+    const msg = await snapMsgOwnUnseen(req, res); if (!msg) return;
+    if (msg.type === 'system' || msg.type === 'location') return res.status(400).json({ error: 'This message can not be unsent' });
+    msg.unsent = true; msg.unsentAt = new Date(); msg.text = ''; msg.mediaFile = ''; msg.reactions = [];
+    await msg.save();
+    broadcastToUser(String(msg.receiverId), { type: 'snapsa_dm_updated', chatId: msg.chatId, messageId: msg._id });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post('/snapsa/messages/:userId/read', snapAuth, async (req, res) => {
