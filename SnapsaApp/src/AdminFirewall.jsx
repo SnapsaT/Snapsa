@@ -78,10 +78,17 @@ export default function AdminFirewall({ snapFetch, showToast }) {
       <div style={box}>
         <H sub="Switch whole parts of the server on or off. The number is the most requests one address may make per minute (0 = no limit). Admin screens can never be switched off.">Rules</H>
         {snap.groups.map(g => (
-          <Row key={g.id} title={g.label} desc={g.desc} danger={g.danger}
+          <div key={g.id}>
+          <Row title={g.label} desc={g.desc} danger={g.danger}
             right={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <input type="number" min="0" value={draft.groups[g.id].perMin} onChange={e => set(d => { d.groups[g.id].perMin = Number(e.target.value) || 0; })} style={{ ...inp, width: 58, padding: '6px 6px', textAlign: 'center' }} title="requests per minute per address" />
-              <Switch on={draft.groups[g.id].on} onChange={v => set(d => { d.groups[g.id].on = v; })} /></div>} />))}
+              <Switch on={draft.groups[g.id].on} onChange={v => set(d => { d.groups[g.id].on = v; })} /></div>} />
+          {!g.silent && !draft.groups[g.id].on && (
+            <div style={{ margin: '0 0 12px' }}>
+              <div style={{ color: C.gray, fontSize: 12, marginBottom: 4 }}>Message people see while this is off</div>
+              <textarea rows={2} maxLength={200} value={draft.groups[g.id].msg ?? g.defMsg ?? ''} onChange={e => set(d => { d.groups[g.id].msg = e.target.value; })} style={{ ...inp, width: '100%' }} />
+            </div>)}
+          </div>))}
       </div>
 
       <div style={box}>

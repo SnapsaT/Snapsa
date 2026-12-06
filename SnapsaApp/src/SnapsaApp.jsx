@@ -12737,7 +12737,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
     try {
       const res = await snapFetch('/snapsa/gifts/convert-to-coins', {
         method: 'POST',
-        body: JSON.stringify({ giftId: convertingItem.id, giftName: convertingItem.name, qty }),
+        body: JSON.stringify({ giftId: convertingItem.id, giftName: convertingItem.name, qty, requestId: newRequestId() }),
       });
       const d = await res.json();
       if (!res.ok) { showToast?.(d.error || 'Conversion failed', 'error'); return; }
@@ -13218,7 +13218,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
   onClick={() => { setShowStore(false); setStoreTab('coins'); setStoreGiftCat('all'); }}
 >
            <motion.div initial={{ scale: 0.9 }} animate={{ scale: 1 }} exit={{ scale: 0.9 }} className="bg-white rounded-2xl w-full max-w-2xl overflow-y-auto"
-              style={{ maxHeight: 'calc(100dvh - var(--sat, env(safe-area-inset-top, 0px)) - 100px)' }}
+              style={{ maxHeight: 'calc(100dvh - var(--sat, env(safe-area-inset-top, 0px)) - 76px - 130px)', paddingBottom: 16 }}   /* stops above the bottom bar so the last gift is never hidden */
               onClick={e => e.stopPropagation()}
             >
               <div className="sticky top-0 bg-white border-b p-4 flex justify-between items-center z-10">
@@ -13443,7 +13443,7 @@ const LiveGiftsSection = ({ showToast, currentUser, api, useAuth }) => {
                 <input
                   type="number" min={1} max={owned} value={convertQty}
                   onChange={e => setConvertQty(e.target.value)}
-                  style={{ width:'100%', border:'1px solid #d1d5db', borderRadius:8, padding:'6px 8px', fontSize:13, marginBottom:8 }}
+                  style={{ width:'100%', border:'1px solid #d1d5db', borderRadius:8, padding:'6px 8px', fontSize:14, fontWeight:700, marginBottom:8, color:'#111827', background:'#fff', caretColor:'#111827', WebkitTextFillColor:'#111827' }}
                 />
                 <div style={{ display:'flex', gap:6 }}>
                   <button onClick={() => setConvertingItem(null)} style={{ flex:1, background:'#f3f4f6', border:'none', borderRadius:8, padding:'6px 0', fontSize:12, fontWeight:700, color:'#374151', cursor:'pointer' }}>Cancel</button>
@@ -15854,7 +15854,7 @@ rp.targetText ? `"${rp.targetText}"` : (rp.targetIsMine ? 'your' : 'their') + ' 
             {t.lastMessage.deletedForEveryone
               ? (lastIsOwn ? 'You deleted this message' : 'This message was deleted')
               : t.lastMessage.unsent
-                ? '👻 Message put on ghost mode'
+                ? (lastIsOwn ? '👻 You put a message on ghost mode' : '👻 Message put on ghost mode by sender')
               : chatIsLocked
                 ? '👻 ENCRYPTED'
                 : lastCall
@@ -16555,7 +16555,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                       : 'You deleted this message for you'}
                   </span>
                 ) : m.unsent ? (
-                  <span style={{ display:'flex', alignItems:'center', gap:6, color:'rgba(255,255,255,0.85)', fontSize:12.5, fontWeight:800, letterSpacing:.4, padding:'2px 0 4px' }}>👻 MESSAGE WAS PUT ON GHOST MODE BY SENDER</span>
+                  <span style={{ display:'flex', alignItems:'center', gap:6, color:'rgba(255,255,255,0.85)', fontSize:12.5, fontWeight:800, letterSpacing:.4, padding:'2px 0 4px' }}>{isOwn ? '👻 YOU PUT THIS MESSAGE ON GHOST MODE' : '👻 THIS MESSAGE WAS PUT ON GHOST MODE BY SENDER'}</span>
                 ) : lockedHide ? (
                   <span style={{ color:'white', fontSize:14, fontWeight:800, letterSpacing:.6, display:'flex', alignItems:'center', gap:6, padding:'2px 0 4px' }}>👻 ENCRYPTED</span>
                 ) : (<>
