@@ -6,7 +6,7 @@
 //   • shareNearby                     (send text/file over Bluetooth or Quick Share through the Android share sheet)
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Lock, Fingerprint, X, Flame, Image as ImageIcon, Camera, FileText, Bluetooth, Download, Music, MapPin, Video as VideoIcon } from 'lucide-react';
+import { Lock, Fingerprint, X, Flame, Image as ImageIcon, Camera, FileText, Bluetooth, Download, Music, MapPin, Gift, Video as VideoIcon } from 'lucide-react';
 import { useScreenGuard } from './ScreenGuard';
 import { isChatLocked, setChatPin, verifyChatPin, removeChatLock, chatLockUsesBio, bioAvailable, bioVerify, PIN_MIN, PIN_MAX } from './ChatLock';
 
@@ -215,7 +215,7 @@ export async function shareNearby({ text, file }) {
 }
 
 /* ───────────────────────── Attach sheet ───────────────────────── */
-export function AttachSheet({ open, onClose, onPick, onNearbyText, burn, setBurn, onLocation }) {
+export function AttachSheet({ open, onClose, onPick, onNearbyText, burn, setBurn, onLocation, onMystery }) {
   const photoRef = useRef(null), camPhotoRef = useRef(null), camVideoRef = useRef(null), fileRef = useRef(null), audioRef = useRef(null), nearRef = useRef(null);
   if (!open) return null;
   const handle = (kind) => (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { onPick(f, kind); onClose(); } };
@@ -225,6 +225,7 @@ export function AttachSheet({ open, onClose, onPick, onNearbyText, burn, setBurn
     { l: 'Record video', I: VideoIcon, g: 'linear-gradient(135deg,#ec4899,#ef4444)', fn: () => camVideoRef.current?.click() },
     { l: 'Files', I: FileText, g: 'linear-gradient(135deg,#f59e0b,#eab308)', fn: () => fileRef.current?.click() },
     { l: 'Songs', I: Music, g: 'linear-gradient(135deg,#10b981,#14b8a6)', fn: () => audioRef.current?.click() },
+    ...(onMystery ? [{ l: 'Mystery Box', I: Gift, g: 'linear-gradient(135deg,#a21caf,#ec4899)', fn: () => { onClose(); onMystery(); } }] : []),
     ...(onLocation ? [{ l: 'Location', I: MapPin, g: 'linear-gradient(135deg,#06b6d4,#3b82f6)', fn: () => { onClose(); onLocation(); } }] : []),
     ...(setBurn ? [{ l: burn ? 'Burn: ON' : 'Burn after read', I: Flame, g: burn ? 'linear-gradient(135deg,#f59e0b,#dc2626)' : 'linear-gradient(135deg,#78350f,#7f1d1d)', fn: () => { setBurn(!burn); } }] : []),
   ];

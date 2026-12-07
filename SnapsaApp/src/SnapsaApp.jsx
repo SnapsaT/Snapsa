@@ -29,6 +29,8 @@ import { useBubbleTheme, bubblePair } from './bubbleTheme';
 import { cacheVideoFile, getCachedVideoUrl, isVideoCached, saveFeedSnapshot, loadFeedSnapshot } from './videoCache';
 import { outboxAdd, outboxList, flushOutbox, isNetworkError } from './outbox';
 import * as apiCache from './native/apiCache';
+import * as vault from './native/SnapsaVault';
+import MyDataScreen from './MyData';
 import { registerForPush, playSnapsaPing } from './native/pushNotifications';
 import SnapsaCallHost from './SnapsaCall';
 import { isChatLocked } from './ChatLock';
@@ -37,6 +39,7 @@ import StoriesScreen from './StoriesScreen';
 import PostsScreen from './PostsScreen';
 import SnapsaSecurity from './SnapsaSecurity';
 import { useChatLock, ChatLockOverlay, BurnBubble, FileBubble, AttachSheet, shareNearby } from './ChatExtras';
+import MysteryBoxOverlay from './MysteryBox';
 // Location sharing (and its 3D map) is one file that downloads only when a chat actually uses it
 const _snapsaLoc = () => import('./SnapsaLocation.jsx');
 const LocationSheet = React.lazy(() => _snapsaLoc().then(m => ({ default: m.LocationSheet })));
@@ -12211,6 +12214,15 @@ const PrivacySettings = ({ onClose, showToast }) => {
   const [showTerms, setShowTerms] = useState(false);
   const [showBlocked, setShowBlocked] = useState(false);  
   const [showVerify, setShowVerify] = useState(false);
+  const [showMyData, setShowMyData] = useState(false);
+  const [vstats, setVstats] = useState(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const refreshVault = () => vault.getStats().then(setVstats).catch(() => {});
+  useEffect(() => { refreshVault(); }, []);
+  const clearVault = async () => {
+    await vault.clearAll(); apiCache.clearAll?.(); setConfirmClear(false); refreshVault();
+    showToast?.('Saved data cleared. It will load again when you are online', 'success');
+  };
   const saveToggle = async (f, label) => {  
     const prev = s;    
     const next = { ...s, [f]: !s[f] };     setS(next);   
@@ -12263,6 +12275,7 @@ const PrivacySettings = ({ onClose, showToast }) => {
   if (showTerms) return <TermsAndConditionsScreen onClose={()=>setShowTerms(false)}/>;
   if (showBlocked) return <BlockedAccountsScreen onClose={()=>setShowBlocked(false)} showToast={showToast}/>;  
   if (showVerify) return <GetVerifiedScreen onClose={()=>setShowVerify(false)} showToast={showToast}/>;
+  if (showMyData) return <MyDataScreen onClose={()=>setShowMyData(false)} snapFetch={snapFetch} showToast={showToast} S={S}/>;
 
   return (
     <div style={{ display:'flex', flexDirection:'column', height:'100%', background:'transparent', position:'relative', zIndex:1 }}>
@@ -12300,7 +12313,35 @@ const PrivacySettings = ({ onClose, showToast }) => {
             <Row label={t('privacy.whoCanComment')} f="comments" type="select" opts={[{v:'everyone',l:t('privacy.everyone')},{v:'followers',l:'Followers'},{v:'nobody',l:'Nobody'}]}/>
             <button onClick={saveSettings} style={{ width:'100%', marginTop:24, padding:'14px 0', borderRadius:12, background:S.pink, color:'white', fontWeight:700, fontSize:14, border:'none', cursor:'pointer' }}>{t('privacy.saveSettings')}</button>
 
+            <p style={{ color:S.gray, fontSize:11, padding:'28px 0 12px', fontWeight:700, textTransform:'uppercase', letterSpacing:1 }}>Data on this phone</p>
+            <div style={{ background:S.card, border:`1px solid ${S.border}`, borderRadius:14, padding:14 }}>
+              <div style={{ display:'flex', alignItems:'baseline', justifyContent:'space-between' }}>
+                <span style={{ color:'white', fontSize:14, fontWeight:700 }}>Snapsa Vault 🔒</span>
+                <span style={{ color:S.pink, fontSize:18, fontWeight:800 }}>{vstats ? vault.formatBytes(vstats.total) : '…'}</span>
+              </div>
+              <p style={{ color:S.gray, fontSize:12, lineHeight:1.5, margin:'6px 0 0' }}>
+                Encrypted copy of your feed, chats, voice notes and other activity so Snapsa works offline.
+                {vstats ? ` Saved responses ${vault.formatBytes(vstats.apiBytes)} · media ${vault.formatBytes(vstats.mediaBytes)}.` : ''}
+              </p>
+              {!confirmClear ? (
+                <button onClick={()=>setConfirmClear(true)} style={{ marginTop:10, width:'100%', padding:'11px 0', borderRadius:10, border:`1px solid ${S.border}`, background:'transparent', color:'white', fontWeight:700, fontSize:13, cursor:'pointer' }}>Clear saved data</button>
+              ) : (
+                <div style={{ marginTop:10 }}>
+                  <p style={{ color:'#FFD600', fontSize:12, margin:'0 0 8px' }}>Everything is still on Snapsa's servers. After clearing, voice notes and chats only load while you are online.</p>
+                  <div style={{ display:'flex', gap:8 }}>
+                    <button onClick={()=>setConfirmClear(false)} style={{ flex:1, padding:'11px 0', borderRadius:10, border:`1px solid ${S.border}`, background:'transparent', color:'white', fontWeight:700, fontSize:13, cursor:'pointer' }}>Cancel</button>
+                    <button onClick={clearVault} style={{ flex:1, padding:'11px 0', borderRadius:10, border:'none', background:'linear-gradient(135deg,#ef4444,#ff2d95)', color:'white', fontWeight:800, fontSize:13, cursor:'pointer' }}>Clear</button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <p style={{ color:S.gray, fontSize:11, padding:'28px 0 12px', fontWeight:700, textTransform:'uppercase', letterSpacing:1 }}>{t('privacy.accountActions')}</p>
+            <button onClick={()=>setShowMyData(true)} style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 0', borderBottom:`1px solid ${S.border}`, background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
+              <Shield size={18} style={{ color:S.gray }}/>
+              <span style={{ color:'white', fontSize:14, fontWeight:600, flex:1 }}>My data (download &amp; see what is stored)</span>
+              <ChevronRight size={16} style={{ color:S.gray }}/>
+            </button>
             <button onClick={()=>setShowVerify(true)} style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 0', borderBottom:`1px solid ${S.border}`, background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
               <SnapsaVerifiedBadge size={18}/>
               <span style={{ color:'white', fontSize:14, fontWeight:600, flex:1 }}>Get Verified</span>
@@ -15865,7 +15906,8 @@ rp.targetText ? `"${rp.targetText}"` : (rp.targetIsMine ? 'your' : 'their') + ' 
                     : t.lastMessage.type==='video' ? '🎬 Video'
                     : t.lastMessage.type==='voice' ? '🎤 Voice message'
                     : t.lastMessage.type==='file' ? '📎 File'
-                    : t.lastMessage.type==='system' ? '🔥 Identity burned'
+                    : t.lastMessage.type==='gift' ? '🎁 Mystery Box'
+                    : t.lastMessage.type==='system' ? (t.lastMessage.ghostInfo ? (t.lastMessage.ghostInfo.on ? '👻 Ghost mode on' : '👻 Ghost mode off') : '🔥 Identity burned')
                     : `[${t.lastMessage.type}]`)}
           </span>
         );
@@ -15965,7 +16007,8 @@ const SnapVoiceWaveformLive = ({ isRecording, stream }) => {
 
 // ─── Voice notes: playback bubble (play/pause + scrub bar + time),
 // replacing the bare native <audio controls> element ────────────────────
-const SnapVoiceMessageBubble = ({ src, duration = 0, isOwn, listened = false, onListened }) => {
+const SnapVoiceMessageBubble = ({ src: rawSrc, duration = 0, isOwn, listened = false, onListened }) => {
+  const src = vault.useVaultMedia(rawSrc); // saved encrypted copy plays offline
   const audioRef = useRef(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0); // 0-1
@@ -16070,6 +16113,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
   const recCancelledRef = useRef(false);
   const hadMessagesRef = useRef(false);
   const [seenPopupAt, setSeenPopupAt] = useState(null);
+  const [mysteryMsg, setMysteryMsg] = useState(null);      // Mystery Box being opened
   const [editingMsg, setEditingMsg] = useState(null);      // message being edited (only while unseen)
   const [ghostHours, setGhostHours] = useState(0);         // chat ghost mode: 0 = off
   const [ghostOpen, setGhostOpen] = useState(false);
@@ -16146,7 +16190,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
   useEffect(() => { endRef.current?.scrollIntoView({behavior:'smooth'}); }, [messages.length]);
   useEffect(() => { if (messages.length) hadMessagesRef.current = true; }, [messages.length]);
   // A burned identity: the old thread is read-only. "Start a new chat" opens a fresh thread (only messages after the burn).
-  const lastBurnIdx = messages.reduce((a, m, i) => (m.type === 'system' && !m.callInfo?.kind) ? i : a, -1);
+  const lastBurnIdx = messages.reduce((a, m, i) => (m.type === 'system' && !m.callInfo?.kind && !m.ghostInfo) ? i : a, -1);
   const peerBurned = lastBurnIdx >= 0 && !chatUser?.fresh;
   const shownMessages = ((chatUser?.fresh && lastBurnIdx >= 0) ? messages.slice(lastBurnIdx + 1) : messages)
     .filter(m => !m.expiresAt || new Date(m.expiresAt).getTime() > nowTick);   // ghost-mode messages vanish on time
@@ -16205,6 +16249,25 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
       if (!res.ok) { const err = await res.json().catch(() => ({})); showToast?.(err.code === 'SEEN' ? 'They already saw it, so it can no longer be unsent. You can still delete it for everyone' : (err.error || 'Could not unsend'), 'error'); load(); }
     } catch { load(); showToast?.('Could not unsend the message', 'error'); }
   };
+  const sendMysteryBox = async () => {
+    try {
+      const res = await snapFetch(`/snapsa/mystery/send/${chatUser.id || chatUser._id}`, { method: 'POST', body: JSON.stringify({ requestId: newRequestId() }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { showToast?.(d.error || 'Could not send the Mystery Box', 'error'); return; }
+      showToast?.('🎁 Mystery Box sent', 'info'); load();
+    } catch { showToast?.('You need a connection to send a Mystery Box', 'error'); }
+  };
+  const openMysteryBox = async (m) => {
+    const res = await snapFetch(`/snapsa/mystery/open/${m._id}`, { method: 'POST', body: JSON.stringify({ requestId: newRequestId() }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'Could not open the box');
+    setMessages(prev => prev.map(x => x._id === m._id ? { ...x, giftBox: { ...(x.giftBox || {}), opened: true, reward: d.reward, rarity: d.rarity } } : x));
+    return d;
+  };
+  const mysteryRewardIcon = (r) => !r ? null
+    : r.kind === 'coins' ? <Emo name="coin" size={72} />
+    : r.kind === 'badge' ? <span style={{ width:72, height:72, borderRadius:'50%', background:'linear-gradient(135deg,#ec4899,#a21caf)', display:'flex', alignItems:'center', justifyContent:'center', color:'white', fontSize:40, fontWeight:900 }}>✓</span>
+    : <Emo e={STORE_GIFT_ITEMS.find(g => g.id === r.giftId)?.icon || '🎁'} size={72} />;
   const setGhost = async (h) => {
     setGhostOpen(false);
     const before = ghostHours; setGhostHours(h);
@@ -16212,6 +16275,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
       const res = await snapFetch(`/snapsa/messages/${chatUser.id || chatUser._id}/ghost`, { method: 'PUT', body: JSON.stringify({ hours: h }) });
       if (!res.ok) throw new Error('x');
       showToast?.(h ? `👻 Ghost mode on. Your new messages vanish after ${h === 168 ? '1 week' : h + ' hours'}` : 'Ghost mode off', 'info');
+      load();
     } catch { setGhostHours(before); showToast?.('Could not change ghost mode', 'error'); }
   };
     const send = async (opts={}) => {
@@ -16249,6 +16313,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
       const res = await snapFetch(`/snapsa/messages/${chatUser.id||chatUser._id}`, { method:'POST', body:fd });
       if (res.ok) {
         playSent();
+        if (f && /^audio\//.test(f.type) && !opts.asFile) { try { const j = await res.clone().json(); if (j?.message?.mediaUrl) await vault.putMedia(j.message.mediaUrl, f); } catch {} }
         tempRef.current = tempRef.current.filter(x => x._id !== tmpId);
         await load();
         setMessages(prev => prev.filter(x => x._id !== tmpId));
@@ -16515,6 +16580,45 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
               <div key={m._id} style={{ alignSelf:'center', maxWidth:'88%', margin:'6px 0', display:'flex', alignItems:'center', gap:8, padding:'8px 14px', borderRadius:999, background: bad ? 'rgba(239,68,68,.12)' : 'rgba(255,255,255,.07)', border:`1px solid ${bad ? 'rgba(239,68,68,.45)' : 'rgba(255,255,255,.14)'}` }}>
                 {vid ? <Video size={15} style={{ color: bad ? '#f87171' : S.gray, flexShrink:0 }}/> : <Phone size={15} style={{ color: bad ? '#f87171' : S.gray, flexShrink:0 }}/>}
                 <span style={{ color: bad ? '#fca5a5' : 'white', fontSize:13, fontWeight:600 }}>{text}</span>
+                <span style={{ color:S.gray, fontSize:11 }}>{new Date(m.createdAt).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}</span>
+              </div>
+            );
+          }
+          if (m.type === 'gift') {
+            const gmine = m.senderId?.toString() === (currentUser?._id || currentUser?.id)?.toString();
+            const gb = m.giftBox || {};
+            const gwho = chatUser.displayName || chatUser.authorName || chatUser.username || 'They';
+            return (
+              <div key={m._id} style={{ alignSelf: gmine ? 'flex-end' : 'flex-start', maxWidth:'78%', padding:'12px 14px', borderRadius:18, background:'linear-gradient(135deg,rgba(162,28,175,.35),rgba(236,72,153,.25))', border:'1px solid rgba(236,72,153,.55)', boxShadow:'0 0 16px rgba(217,70,239,.25)' }}>
+                <div style={{ display:'flex', alignItems:'center', gap:10 }}>
+                  <span style={{ fontSize:34, lineHeight:1 }}>🎁</span>
+                  <div style={{ minWidth:0 }}>
+                    <div style={{ color:'white', fontWeight:800, fontSize:14 }}>{gmine ? 'You sent a Mystery Box' : `${gwho} sent you a Mystery Box`}</div>
+                    <div style={{ color:'#e9d5ff', fontSize:12, marginTop:2 }}>
+                      {gb.opened ? (gb.reward ? (gmine ? `${gwho} opened it and got ${gb.reward.name}` : `You got ${gb.reward.name}`) : 'Opened')
+                        : gmine ? 'Waiting for them to open it…' : 'Something is inside'}
+                    </div>
+                  </div>
+                </div>
+                {!gb.opened && !gmine && (
+                  <button onClick={()=>setMysteryMsg(m)} style={{ marginTop:10, width:'100%', background:'linear-gradient(135deg,#a21caf,#ec4899)', border:'none', color:'white', fontWeight:900, fontSize:14, padding:'10px 0', borderRadius:12 }}>Open it</button>
+                )}
+                <div style={{ color:S.gray, fontSize:10.5, marginTop:6, textAlign:'right' }}>{new Date(m.createdAt).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}</div>
+              </div>
+            );
+          }
+          if (m.type === 'system' && m.ghostInfo) {
+            const gmine = m.senderId?.toString() === (currentUser?._id || currentUser?.id)?.toString();
+            const gwho = chatUser.displayName || chatUser.authorName || chatUser.username || 'They';
+            const gh = m.ghostInfo.hours, glabel = gh === 168 ? '1 week' : gh + ' hours';
+            const gtext = m.ghostInfo.on
+              ? (gmine ? `You turned Ghost Mode on. Your messages in this chat will disappear after ${glabel}`
+                       : `${gwho} has Ghost Mode on. Their messages in this chat will disappear after ${glabel}`)
+              : (gmine ? 'You turned Ghost Mode off' : `${gwho} turned Ghost Mode off`);
+            return (
+              <div key={m._id} style={{ alignSelf:'center', maxWidth:'88%', margin:'6px 0', display:'flex', alignItems:'center', gap:8, padding:'8px 14px', borderRadius:999, background:'rgba(150,60,255,.16)', border:'1px solid rgba(190,110,255,.35)' }}>
+                <span style={{ fontSize:15 }}>👻</span>
+                <span style={{ color:'#e7c6ff', fontSize:13, fontWeight:600 }}>{gtext}</span>
                 <span style={{ color:S.gray, fontSize:11 }}>{new Date(m.createdAt).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}</span>
               </div>
             );
@@ -16855,7 +16959,9 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
       {seenPopupAt && <SeenAtPopover readAt={seenPopupAt.readAt || seenPopupAt} listened={seenPopupAt.listenedAt} voice={!!seenPopupAt.voice} onClose={()=>setSeenPopupAt(null)}/>}
       {fullscreenMedia && <DMMediaViewer media={fullscreenMedia} onClose={()=>setFullscreenMedia(null)} showToast={showToast}/>}
       <ChatLockOverlay lock={chatLock}/>
-      <AttachSheet open={attachOpen} onClose={()=>setAttachOpen(false)} onPick={onAttachPick} onNearbyText={onNearbyText} burn={burnNext} setBurn={setBurnNext} onLocation={()=>setLocSheetOpen(true)}/>
+      <AttachSheet open={attachOpen} onClose={()=>setAttachOpen(false)} onPick={onAttachPick} onNearbyText={onNearbyText} burn={burnNext} setBurn={setBurnNext} onLocation={()=>setLocSheetOpen(true)} onMystery={sendMysteryBox}/>
+      <MysteryBoxOverlay open={!!mysteryMsg} onClose={()=>setMysteryMsg(null)} onOpen={() => openMysteryBox(mysteryMsg)} renderReward={mysteryRewardIcon}
+        fromName={mysteryMsg ? ('@' + (chatUser.authorName || chatUser.username || '')) : ''} existing={mysteryMsg?.giftBox?.opened ? mysteryMsg.giftBox : null} />
       <React.Suspense fallback={null}>{locSheetOpen && <LocationSheet open={locSheetOpen} onClose={()=>setLocSheetOpen(false)} send={sendLocation} snapFetch={snapFetch} otherId={chatUser.id||chatUser._id} otherName={chatUser.authorName || chatUser.username} showToast={showToast}/>}</React.Suspense>
       {locViewId && (() => { const lm = messages.find(x => String(x._id) === locViewId); return lm ? <React.Suspense fallback={null}><LocationViewer m={lm} isOwn={String(lm.senderId) === String(currentUser?._id || currentUser?.id)} name={chatUser.authorName || chatUser.username} snapFetch={snapFetch} onClose={()=>setLocViewId(null)}/></React.Suspense> : null; })()}
     </div>
