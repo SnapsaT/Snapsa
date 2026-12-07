@@ -4,16 +4,11 @@
 // server is down or slow), the last saved copy is shown, even after the app is force-
 // stopped. When a connection is detected again, the screens that showed saved data are
 // refetched once. Saved data is private to the logged-in user and wiped on logout.
-import { Capacitor } from '@capacitor/core';
-import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import * as vault from './SnapsaVault';
 
-const DIR = 'snapsa-cache';
-const MAX_ENTRY_BYTES = 3 * 1024 * 1024;   // skip single responses bigger than this
-const MAX_TOTAL_BYTES = 60 * 1024 * 1024;  // oldest entries are removed beyond this
-const native = Capacitor.isNativePlatform();
 
 // Never cache: auth, push registration, live streams, media, downloads, one-time codes.
-const NO_CACHE = /^\/snapsa\/(auth|push|live|media)\b|\/(download|offline|stream|quote|otp)\b/i;
+const NO_CACHE = /^\/snapsa\/(auth|push|live|media|my-data)\b|\/(download|offline|stream|quote|otp)\b/i;
 const CACHE_BUSTERS = new Set(['seed', '_', 't', 'ts', 'cb']);
 
 export const isCacheable = (path) => typeof path === 'string' && path.startsWith('/snapsa/') && !NO_CACHE.test(path);
@@ -39,46 +34,9 @@ const hash = (s) => {
 };
 export const keyFor = (token, path) => `${userIdFromToken(token || '')}_${hash(normalizePath(path))}`;
 
-// ── storage: phone files in the app's private folder; IndexedDB in a browser ──
-let dbPromise = null;
-const idb = () => dbPromise || (dbPromise = new Promise((resolve, reject) => {
-  const req = indexedDB.open('snapsa-cache', 1);
-  req.onupgradeneeded = () => req.result.createObjectStore('kv');
-  req.onsuccess = () => resolve(req.result);
-  req.onerror = () => reject(req.error);
-}));
-const idbDo = async (mode, fn) => {
-  const db = await idb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('kv', mode);
-    const r = fn(tx.objectStore('kv'));
-    tx.oncomplete = () => resolve(r && r.result);
-    tx.onerror = () => reject(tx.error);
-  });
-};
-
-export async function put(key, body, path) {
-  try {
-    if (!body || body.length > MAX_ENTRY_BYTES) return;
-    const rec = JSON.stringify({ savedAt: Date.now(), path, body });
-    if (native) {
-      await Filesystem.writeFile({ path: `${DIR}/${key}.json`, directory: Directory.Data, data: rec, encoding: Encoding.UTF8, recursive: true });
-    } else {
-      await idbDo('readwrite', (s) => s.put(rec, key));
-    }
-  } catch {}
-}
-
-export async function get(key) {
-  try {
-    if (native) {
-      const { data } = await Filesystem.readFile({ path: `${DIR}/${key}.json`, directory: Directory.Data, encoding: Encoding.UTF8 });
-      return JSON.parse(data);
-    }
-    const rec = await idbDo('readonly', (s) => s.get(key));
-    return rec ? JSON.parse(rec) : null;
-  } catch { return null; }
-}
+// ── storage: Snapsa Vault (encrypted SQLite on the phone) ──
+export async function put(key, body, path) { await vault.putApi(key, path, body); }
+export async function get(key) { return vault.getApi(key); }
 
 export const toResponse = (rec) => new Response(rec.body, {
   status: 200,
@@ -87,25 +45,7 @@ export const toResponse = (rec) => new Response(rec.body, {
 
 export async function clearAll() {
   stale.clear();
-  try {
-    if (native) await Filesystem.rmdir({ path: DIR, directory: Directory.Data, recursive: true });
-    else await idbDo('readwrite', (s) => s.clear());
-  } catch {}
-}
-
-async function prune() {
-  if (!native) return;
-  try {
-    const { files } = await Filesystem.readdir({ path: DIR, directory: Directory.Data });
-    let total = files.reduce((a, f) => a + (f.size || 0), 0);
-    if (total <= MAX_TOTAL_BYTES) return;
-    files.sort((a, b) => (a.mtime || 0) - (b.mtime || 0));
-    for (const f of files) {
-      if (total <= MAX_TOTAL_BYTES * 0.8) break;
-      await Filesystem.deleteFile({ path: `${DIR}/${f.name}`, directory: Directory.Data }).catch(() => {});
-      total -= f.size || 0;
-    }
-  } catch {}
+  await vault.clearAll();
 }
 
 // ── refetch when a connection is detected ──
@@ -140,8 +80,5 @@ async function replayStale() {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => setTimeout(replayStale, 1500));
-  window.addEventListener('snapsa:forceLogout', clearAll);
-  window.addEventListener('werntjat:logout', clearAll);
   setInterval(() => { if (stale.size) replayStale(); }, 30000);
-  setTimeout(prune, 15000);
 }
