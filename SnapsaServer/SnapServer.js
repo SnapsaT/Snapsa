@@ -22,6 +22,7 @@ import admin from 'firebase-admin';
 import { registerSnapsaCrew } from './SnapsaCrew.js';
 import { registerSnapsaGroups } from './SnapsaGroups.js';
 import { createSnapsaFirewall } from './SnapsaFirewall.js';
+import { registerMyData } from './SnapsaMyData.js';
 import { registerSnapsaWallet, SnapsaWallet, SnapsaWalletApplication, SnapsaWalletPayout, SnapsaWalletEntry } from './SnapsaWallet.js';
 import Models from './Models.js';
 const { User, Post, Like, Comment, Share, Follower, Notification, FollowRequest } = Models;
@@ -748,7 +749,7 @@ const snapsaMessageSchema = new mongoose.Schema({
   chatId: { type: String, required: true, index: true },
   senderId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   receiverId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  type: { type: String, enum: ['text','photo','video','voice','file','system','location'], default: 'text' },
+  type: { type: String, enum: ['text','photo','video','voice','file','system','location','gift'], default: 'text' },
   text: { type: String, default: '' },
   mediaFile: { type: String, default: '' },
   duration: { type: Number, default: 0 },
@@ -760,6 +761,8 @@ const snapsaMessageSchema = new mongoose.Schema({
   deliveredAt: { type: Date, default: null }, 
   readAt: { type: Date, default: null },      
   listenedAt: { type: Date, default: null },   // voice message: the receiver actually played it
+  giftBox: { type: mongoose.Schema.Types.Mixed, default: undefined },     // Mystery Box in a chat: { boxId, opened, openedAt, reward }
+  ghostInfo: { type: mongoose.Schema.Types.Mixed, default: undefined },   // chat notice: { on, hours } when someone switches ghost mode on/off
   callInfo: { kind: { type: String, default: null }, callType: { type: String, default: null }, duration: { type: Number, default: 0 }, callId: { type: String, default: null } },   // call bubbles in the chat
   replyContext: {
     kind: { type: String, enum: ['story_reply','story_reaction','product_tag', null], default: null },
@@ -2759,6 +2762,117 @@ app.post('/snapsa/messages/:userId', snapAuth, uploadLimiter, uploadMessageMedia
   }
 });
 
+
+// ═════════ Mystery Box ═════════
+// Bought in the Store (lands in the inventory), sent to a friend in a chat, opened by the friend.
+// The prize is rolled HERE on the server at the moment of opening, so nobody can peek or cheat.
+// Change the numbers below to change the odds. "w" is the relative chance (higher = more often).
+// The average prize is worth about 6 coins while the box costs 8, so the app keeps a small margin.
+const MYSTERY_PRIZES = [
+  { w: 22,  kind: 'coins', coins: 2 },
+  { w: 20,  kind: 'coins', coins: 4 },
+  { w: 14,  kind: 'coins', coins: 6 },
+  { w: 8,   kind: 'coins', coins: 10 },
+  { w: 2.5, kind: 'coins', coins: 20 },
+  { w: 8,   kind: 'gift', giftId: 'clap' },
+  { w: 7,   kind: 'gift', giftId: 'heart' },
+  { w: 5,   kind: 'gift', giftId: 'star' },
+  { w: 4,   kind: 'gift', giftId: 'rose' },
+  { w: 1.5, kind: 'gift', giftId: 'fire' },
+  { w: 0.5, kind: 'gift', giftId: 'crown' },
+  { w: 0.2, kind: 'gift', giftId: 'diamond' },
+  { w: 2,   kind: 'badge', days: 30 },          // one month of the pink Snapsa badge, free
+];
+const MYSTERY_GIFT_NAMES = { clap: 'Clap', heart: 'Heart', star: 'Star', rose: 'Rose', fire: 'Fire', crown: 'Crown', diamond: 'Diamond Throne' };
+function mysteryRoll() {
+  const list = MYSTERY_PRIZES.filter(p => p.kind !== 'gift' || STORE_ITEM_PRICES[p.giftId]);
+  const total = Math.round(list.reduce((a, p) => a + p.w, 0) * 100);
+  let r = crypto.randomInt(total);
+  for (const p of list) { r -= Math.round(p.w * 100); if (r < 0) return p; }
+  return list[0];
+}
+const mysteryValue = (p) => p.kind === 'coins' ? p.coins : p.kind === 'gift' ? (STORE_ITEM_PRICES[p.giftId]?.coins || 0) : 50;
+async function mysteryGrant(userId, p) {
+  if (p.kind === 'coins') {
+    await awardCoins(userId, p.coins);
+    await logCoinTransaction({ userId, type: 'credit', amount: p.coins, description: 'Mystery Box prize', metadata: { mystery: true } }).catch(() => {});
+    return { kind: 'coins', coins: p.coins, name: `${p.coins} Snapsa Coins` };
+  }
+  if (p.kind === 'gift') {
+    await SnapsaProfile.findOneAndUpdate({ userId }, { $inc: { [`inventory.${p.giftId}`]: 1 } }, { upsert: true });
+    return { kind: 'gift', giftId: p.giftId, name: MYSTERY_GIFT_NAMES[p.giftId] || p.giftId };
+  }
+  let v = await SnapsaVerification.findOne({ userId });
+  if (!v) v = new SnapsaVerification({ userId });
+  const active = isVerifiedActive(v);
+  const base = active ? new Date(v.expiresAt) : new Date();
+  if (!active) v.startedAt = base;
+  v.expiresAt = new Date(base.getTime() + p.days * VERIFIED_DAYS_PER_MONTH / 30 * DAY_MS);
+  v.requestStatus = 'none'; v.warned3d = false; v.expiredNotified = false;
+  if (!v.paymentRef) v.paymentRef = 'mystery_box';
+  await v.save();
+  refreshVerifiedCache();
+  notifyVerifyUser(userId, '🎁 Free Snapsa Verified badge', `A Mystery Box gave you the pink badge for ${p.days} days. It is active until ${v.expiresAt.toISOString().slice(0, 10)}.`, 'verified_approved');
+  return { kind: 'badge', days: p.days, name: `${p.days} days of the pink Snapsa badge`, until: v.expiresAt };
+}
+const mysteryRarity = (p) => { const v = mysteryValue(p); return p.kind === 'badge' || v >= 30 ? 'legendary' : v >= 10 ? 'epic' : v >= 5 ? 'rare' : 'common'; };
+
+app.post('/snapsa/mystery/send/:userId', snapAuthRequired, async (req, res) => {
+  try {
+    const to = req.params.userId;
+    if (!mongoose.Types.ObjectId.isValid(to) || String(to) === String(req.userId)) return res.status(400).json({ error: 'Invalid recipient' });
+    if (await hasBlockBetween(req.userId, to)) return res.status(403).json({ error: 'You can not send this to them' });
+    if (!(await idemClaim(req, res, 'mystery-send'))) return;
+    const taken = await SnapsaProfile.updateOne({ userId: req.userId, 'inventory.mystery_box': { $gte: 1 } }, { $inc: { 'inventory.mystery_box': -1 } });
+    if (!taken.modifiedCount) { await idemRelease(req); return res.status(400).json({ error: 'You do not have a Mystery Box. Buy one in the Store first.' }); }
+    let msg;
+    try {
+      const chatId = buildSnapChatId(req.userId, to);
+      let ghostExpires = null;
+      try { const gs = await SnapsaChatGhost.findOne({ userId: req.userId, chatId }).lean(); if (gs && gs.hours > 0) ghostExpires = new Date(Date.now() + gs.hours * 3600000); } catch {}
+      msg = await SnapsaMessage.create({
+        chatId, senderId: req.userId, receiverId: to, type: 'gift', text: '🎁 Mystery Box', expiresAt: ghostExpires,
+        giftBox: { boxId: crypto.randomUUID(), opened: false },
+      });
+    } catch (e) {
+      await SnapsaProfile.updateOne({ userId: req.userId }, { $inc: { 'inventory.mystery_box': 1 } });   // give the box back
+      throw e;
+    }
+    if (await isSnapUserOnline(to)) { msg.deliveredAt = new Date(); await msg.save(); }
+    const out = { ...msg.toObject(), status: snapMsgStatus(msg) };
+    broadcastToUser(String(to), { type: 'snapsa_dm', message: out });
+    if (!msg.deliveredAt) snapActorName(req.userId).then(name => sendPushToUser(to, { title: `@${name} sent you a Mystery Box 🎁`, body: 'Open it to see what is inside', data: { type: 'new_message', chatId: msg.chatId, senderId: req.userId } })).catch(() => {});
+    const resp = { success: true, message: out };
+    req.idemCommitted = true; await idemDone(req, resp);
+    res.json(resp);
+  } catch (e) { await idemRelease(req); console.error('[mystery/send]', e); res.status(500).json({ error: e.message }); }
+});
+
+app.post('/snapsa/mystery/open/:messageId', snapAuthRequired, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.messageId)) return res.status(400).json({ error: 'Invalid box' });
+    const msg = await SnapsaMessage.findById(req.params.messageId).lean();
+    if (!msg || msg.type !== 'gift' || String(msg.receiverId) !== String(req.userId)) return res.status(404).json({ error: 'Box not found' });
+    if (msg.giftBox?.opened) return res.json({ success: true, alreadyOpened: true, reward: msg.giftBox.reward || null, rarity: msg.giftBox.rarity || 'common' });
+    // claim it first (only one open can win), then roll and give the prize
+    const claim = await SnapsaMessage.findOneAndUpdate(
+      { _id: msg._id, receiverId: req.userId, 'giftBox.opened': false },
+      { $set: { 'giftBox.opened': true, 'giftBox.openedAt': new Date() } }, { new: true });
+    if (!claim) { const again = await SnapsaMessage.findById(msg._id).lean(); return res.json({ success: true, alreadyOpened: true, reward: again?.giftBox?.reward || null, rarity: again?.giftBox?.rarity || 'common' }); }
+    const prize = mysteryRoll();
+    let reward;
+    try { reward = await mysteryGrant(req.userId, prize); }
+    catch (e) {
+      await SnapsaMessage.updateOne({ _id: msg._id }, { $set: { 'giftBox.opened': false }, $unset: { 'giftBox.openedAt': '' } });   // nothing was given, so it can be opened again
+      throw e;
+    }
+    const rarity = mysteryRarity(prize);
+    await SnapsaMessage.updateOne({ _id: msg._id }, { $set: { 'giftBox.reward': reward, 'giftBox.rarity': rarity } });
+    broadcastToUser(String(msg.senderId), { type: 'snapsa_dm_updated', chatId: msg.chatId, messageId: msg._id });
+    res.json({ success: true, reward, rarity });
+  } catch (e) { console.error('[mystery/open]', e); res.status(500).json({ error: e.message }); }
+});
+
 // ═════════ Location sharing in chats: approximate / exact / live ═════════
 // The message text (encrypted at rest like every DM) holds JSON: { v, mode, lat, lng, acc, r, until, ended }.
 // LIVE positions after the first one are kept in memory only (never written to the database), are sent
@@ -3051,7 +3165,21 @@ app.put('/snapsa/messages/:userId/ghost', snapAuthRequired, async (req, res) => 
     if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ error: 'Invalid chat partner' });
     const hours = Number(req.body?.hours) || 0;
     if (!GHOST_HOURS.includes(hours)) return res.status(400).json({ error: 'Choose off, 12, 24, 48 hours or a week' });
-    await SnapsaChatGhost.updateOne({ userId: req.userId, chatId: buildSnapChatId(req.userId, req.params.userId) }, { $set: { hours } }, { upsert: true });
+    const gChat = buildSnapChatId(req.userId, req.params.userId);
+    const before = await SnapsaChatGhost.findOne({ userId: req.userId, chatId: gChat }).lean();
+    await SnapsaChatGhost.updateOne({ userId: req.userId, chatId: gChat }, { $set: { hours } }, { upsert: true });
+    if ((before?.hours || 0) !== hours) {
+      // tell the other person inside the chat (like the missed-call notes)
+      try {
+        const now = new Date();
+        const note = await SnapsaMessage.create({
+          chatId: gChat, senderId: req.userId, receiverId: req.params.userId, type: 'system',
+          text: hours ? `Ghost mode on (${hours}h)` : 'Ghost mode off', ghostInfo: { on: hours > 0, hours },
+          deliveredAt: now, readAt: now, read: true,
+        });
+        broadcastToUser(String(req.params.userId), { type: 'snapsa_dm', message: { ...note.toObject(), status: snapMsgStatus(note) } });
+      } catch (e) { console.error('[ghost-note]', e.message); }
+    }
     res.json({ success: true, hours });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -3079,7 +3207,7 @@ app.patch('/snapsa/messages/message/:messageId', snapAuthRequired, async (req, r
 app.post('/snapsa/messages/message/:messageId/unsend', snapAuthRequired, async (req, res) => {
   try {
     const msg = await snapMsgOwnUnseen(req, res); if (!msg) return;
-    if (msg.type === 'system' || msg.type === 'location') return res.status(400).json({ error: 'This message can not be unsent' });
+    if (msg.type === 'system' || msg.type === 'location' || msg.type === 'gift') return res.status(400).json({ error: 'This message can not be unsent' });
     msg.unsent = true; msg.unsentAt = new Date(); msg.text = ''; msg.mediaFile = ''; msg.reactions = [];
     await msg.save();
     broadcastToUser(String(msg.receiverId), { type: 'snapsa_dm_updated', chatId: msg.chatId, messageId: msg._id });
@@ -3387,6 +3515,8 @@ app.get('/snapsa/username/check', snapAuth, async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+
+registerMyData(app, { mongoose, snapAuthRequired, decField, models: { User, Follower } });
 
 app.get('/snapsa/privacy', snapAuth, async (req, res) => {
   try {
