@@ -38,6 +38,8 @@ async function initSqlcipher() {
   await conn.execute(`
     CREATE TABLE IF NOT EXISTS api_cache (k TEXT PRIMARY KEY, path TEXT, body TEXT NOT NULL, saved_at INTEGER NOT NULL, size INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS media_cache (k TEXT PRIMARY KEY, mime TEXT, data TEXT NOT NULL, saved_at INTEGER NOT NULL, size INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS secure_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, saved_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS e2e_plain (k TEXT PRIMARY KEY, v TEXT NOT NULL, saved_at INTEGER NOT NULL);
   `);
   db = conn;
 }
@@ -67,8 +69,8 @@ function ready() {
 // ───────────── IndexedDB fallback (encrypted) ─────────────
 let idbP = null;
 const idb = () => idbP || (idbP = new Promise((resolve, reject) => {
-  const r = indexedDB.open('snapsa-vault', 1);
-  r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('api'); d.createObjectStore('media'); d.createObjectStore('keys'); };
+  const r = indexedDB.open('snapsa-vault', 2);
+  r.onupgradeneeded = () => { const d = r.result; for (const n of ['api', 'media', 'keys', 'secure', 'plain']) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n); };
   r.onsuccess = () => resolve(r.result);
   r.onerror = () => reject(r.error);
 }));
@@ -117,6 +119,71 @@ const hash = (s) => {
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = ((a << 5) + a) ^ c; b = (c + (b << 6) + (b << 16) - b) | 0; }
   return (a >>> 0).toString(36) + (b >>> 0).toString(36);
 };
+
+// ───────────── secret keys and readable copies of end-to-end messages ─────────────
+// 'secure' = your encryption keys and chat sessions. 'plain' = readable copies of messages you already
+// opened (an end-to-end message can only be unlocked once, so the phone keeps the readable copy).
+// Neither is ever removed by "Clear" and neither is ever sent to the server.
+const KV = { secure: 'secure_kv', plain: 'e2e_plain' };
+export async function kvSet(kind, key, value) {
+  try {
+    await ready();
+    const now = Date.now();
+    if (mode === 'sqlcipher') {
+      await db.run(`INSERT OR REPLACE INTO ${KV[kind]}(k,v,saved_at) VALUES(?,?,?)`, [key, value, now]);
+    } else {
+      const sl = await seal(enc.encode(value));
+      await idbTx(kind, 'readwrite', (st) => st.put({ savedAt: now, ...sl }, key));
+    }
+    return true;
+  } catch { return false; }
+}
+export async function kvGet(kind, key) {
+  try {
+    await ready();
+    if (mode === 'sqlcipher') {
+      const r = await db.query(`SELECT v FROM ${KV[kind]} WHERE k = ?`, [key]);
+      return r.values && r.values[0] ? r.values[0].v : null;
+    }
+    const rec = await idbTx(kind, 'readonly', (st) => st.get(key));
+    return rec ? dec.decode(await unseal(rec)) : null;
+  } catch { return null; }
+}
+export async function kvDelete(kind, key) {
+  try {
+    await ready();
+    if (mode === 'sqlcipher') await db.run(`DELETE FROM ${KV[kind]} WHERE k = ?`, [key]);
+    else await idbTx(kind, 'readwrite', (st) => st.delete(key));
+  } catch {}
+}
+export async function kvAll(kind) {      // everything in one table as { key: value } (used to build the recovery backup)
+  const out = {};
+  try {
+    await ready();
+    if (mode === 'sqlcipher') {
+      const r = await db.query(`SELECT k, v FROM ${KV[kind]}`);
+      for (const row of r.values || []) out[row.k] = row.v;
+    } else {
+      const keys = await idbTx(kind, 'readonly', (st) => st.getAllKeys());
+      for (const k of keys || []) { const v = await kvGet(kind, k); if (v != null) out[k] = v; }
+    }
+  } catch {}
+  return out;
+}
+export async function kvCount(kind) {
+  try {
+    await ready();
+    if (mode === 'sqlcipher') return (await db.query(`SELECT COUNT(*) AS c FROM ${KV[kind]}`)).values?.[0]?.c || 0;
+    return (await idbTx(kind, 'readonly', (st) => st.count())) || 0;
+  } catch { return 0; }
+}
+export async function kvWipeAll() {   // only used on logout/account removal
+  try {
+    await ready();
+    if (mode === 'sqlcipher') { await db.run('DELETE FROM secure_kv', []); await db.run('DELETE FROM e2e_plain', []); }
+    else { await idbTx('secure', 'readwrite', (st) => st.clear()); await idbTx('plain', 'readwrite', (st) => st.clear()); }
+  } catch {}
+}
 
 // ───────────── saved server responses ─────────────
 export async function putApi(key, path, body) {
@@ -228,7 +295,7 @@ export function useVaultMedia(src) {
 // ───────────── size, clear, tidy ─────────────
 export async function getStats() {
   await ready();
-  const z = { mode, apiBytes: 0, apiCount: 0, mediaBytes: 0, mediaCount: 0, total: 0 };
+  const z = { mode, e2eKeys: 0, e2eReadable: 0, apiBytes: 0, apiCount: 0, mediaBytes: 0, mediaCount: 0, total: 0 };
   try {
     if (mode === 'sqlcipher') {
       const a = (await db.query('SELECT COALESCE(SUM(size),0) AS s, COUNT(*) AS c FROM api_cache')).values?.[0] || {};
@@ -241,6 +308,7 @@ export async function getStats() {
       }
     }
   } catch {}
+  z.e2eKeys = await kvCount('secure'); z.e2eReadable = await kvCount('plain');
   z.total = z.apiBytes + z.mediaBytes;
   return z;
 }
