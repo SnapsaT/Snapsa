@@ -3843,13 +3843,13 @@ app.post('/snapsa/videos/upload', snapAuthRequired, uploadLimiter, upload.single
 
     
         fs.writeFileSync(tempVideoPath, req.file.buffer);
-    {   // Snapzap Pro members can post videos up to 30 minutes; everyone else up to FREE_MAX_VIDEO_SEC
+    {   // Snapsa Pro members can post videos up to 30 minutes; everyone else up to FREE_MAX_VIDEO_SEC
       const isPro = (await getSnapsaVerifiedIds()).has(String(req.userId));
       const maxS = isPro ? PRO_MAX_VIDEO_SEC : FREE_MAX_VIDEO_SEC;
       const dur = await probeDurationSec(tempVideoPath);
       if (dur && dur > maxS + 1) {
         try { fs.unlinkSync(tempVideoPath); } catch {}
-        return res.status(400).json({ error: isPro ? `Videos can be up to ${Math.round(maxS / 60)} minutes long.` : `Videos can be up to ${Math.round(maxS / 60)} minutes long. Snapzap Pro members can post up to ${Math.round(PRO_MAX_VIDEO_SEC / 60)} minutes.`, code: isPro ? 'TOO_LONG' : 'NEEDS_PRO' });
+        return res.status(400).json({ error: isPro ? `Videos can be up to ${Math.round(maxS / 60)} minutes long.` : `Videos can be up to ${Math.round(maxS / 60)} minutes long. Snapsa Pro members can post up to ${Math.round(PRO_MAX_VIDEO_SEC / 60)} minutes.`, code: isPro ? 'TOO_LONG' : 'NEEDS_PRO' });
       }
     }
 
@@ -4684,7 +4684,7 @@ app.post('/snapsa/gifts/convert-to-coins', snapAuth, async (req, res) => {
       );
     }
 
-    const refundRate = (await getSnapsaVerifiedIds()).has(String(req.userId)) ? 0.5 : GIFT_TO_COIN_REFUND_RATE;   // Snapzap Pro gets 50% back
+    const refundRate = (await getSnapsaVerifiedIds()).has(String(req.userId)) ? 0.5 : GIFT_TO_COIN_REFUND_RATE;   // Snapsa Pro gets 50% back
     const coinsBack = Math.floor(priceInfo.coins * qty * refundRate);
     await awardCoins(req.userId, coinsBack, { session });
     await logCoinTransaction({
@@ -8135,7 +8135,7 @@ app.get('/snapsa/admin/ads', snapAuth, requireSnapAdmin, async (req, res) => {
 });
 
 // ── Get Verified: users request the pink Snapsa badge for a period; admins approve ──
-const VERIFIED_PRICE_USD_PER_MONTH = 100;   // Snapzap Pro (the pink badge) — $100 per month
+const VERIFIED_PRICE_USD_PER_MONTH = 100;   // Snapsa Pro (the pink badge) — $100 per month
 const VERIFIED_MONTH_OPTIONS = [1, 3, 6, 12];
 const VERIFIED_DAYS_PER_MONTH = 30;
 const DAY_MS = 86400000;
@@ -10628,7 +10628,7 @@ app.post('/snapsa/store/purchase', snapAuthRequired, async (req, res) => {
 });
 
 
-// ───────── Snapzap Pro, video length, Snapsa Technologies (official account), video promotion ─────────
+// ───────── Snapsa Pro, video length, Snapsa Technologies (official account), video promotion ─────────
 const FREE_MAX_VIDEO_SEC = parseInt(process.env.SNAPSA_FREE_MAX_VIDEO_SEC || '180');
 const PRO_MAX_VIDEO_SEC = 30 * 60;
 function probeDurationSec(file) {
