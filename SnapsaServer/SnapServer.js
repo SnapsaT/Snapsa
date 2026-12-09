@@ -10667,6 +10667,7 @@ app.post('/snapsa/founder/official/ensure', snapAuthRequired, async (req, res) =
       const idn = await SnapsaIdentity.create({ zkCommitment: 'official-' + crypto.randomBytes(16).toString('hex'), encryptedIdentity: '-', identitySalt: '-', identityIv: '-', setupProof: '-', founder: true, isAdmin: true });
       prof = await SnapsaProfile.create({ userId: idn._id, username: 'snapsa', displayName: 'Snapsa Technologies', bio: 'The official Snapsa account.', officialLabel: 'OFFICIAL', officialOrg: 'Snapsa Technologies' });
     } else {
+      if (String(prof.userId) === String(real)) return res.status(409).json({ error: 'Your own account uses the username snapsa. Change it first, then switch.' });
       const set = {};
       if (prof.officialLabel !== 'OFFICIAL') set.officialLabel = 'OFFICIAL';
       if (!prof.displayName) set.displayName = 'Snapsa Technologies';
