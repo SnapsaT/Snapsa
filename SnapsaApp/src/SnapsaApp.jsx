@@ -1509,7 +1509,7 @@ const AuthorBadges = ({ wernTier, snapsaTier, snapsaVerified = false, size = 13,
           padding:'8px 12px', whiteSpace:'nowrap', boxShadow:'0 6px 20px rgba(0,0,0,.5)'
         }}>
           <p style={{ color:'white', fontSize:12, fontWeight:700, margin:0 }}>
-            {open==='wern' ? (WERN_TIER_LABELS[wernTier] || `WernTjat ${wernTier} Verified`) : open==='snapsaV' ? 'Snapzap Pro' : snapsaTierLabel(resolved)}
+            {open==='wern' ? (WERN_TIER_LABELS[wernTier] || `WernTjat ${wernTier} Verified`) : open==='snapsaV' ? 'Snapsa Pro' : snapsaTierLabel(resolved)}
           </p>
         </div>
       )}
@@ -3601,7 +3601,7 @@ const SnapInRecorder = ({ source, currentUser, showToast, onClose, onPosted }) =
     return () => { cancelled = true; streamRef.current?.getTracks().forEach(t=>t.stop()); clearInterval(timerRef.current); };
   }, []);
 
-  const [MAX_SECONDS, setMaxSeconds] = useState(60);   // Snapzap Pro members can record up to 30 minutes
+  const [MAX_SECONDS, setMaxSeconds] = useState(60);   // Snapsa Pro members can record up to 30 minutes
   useEffect(() => { snapFetch('/snapsa/pro/info').then(r => r.ok ? r.json() : null).then(d => { if (d?.isPro) setMaxSeconds(1800); }).catch(() => {}); }, []);
 
   const startRecording = () => {
@@ -9067,7 +9067,7 @@ const AboutSnapsaScreen = ({ onClose, onOpenTerms }) => {
           <li style={{ marginBottom:5 }}>Offline videos, so you can keep watching without a connection</li>
           <li style={{ marginBottom:5 }}>Snapsa Wallet: a card and account for approved users, with PIN or device-biometric protection</li>
           <li style={{ marginBottom:5 }}>Gifts, shops and tools that let creators grow an audience and earn</li>
-          <li style={{ marginBottom:5 }}>Snapzap Pro for professionals and well-known public figures</li>
+          <li style={{ marginBottom:5 }}>Snapsa Pro for professionals and well-known public figures</li>
         </ul>
         <p style={{ marginBottom:6, color:'white', fontWeight:700 }}>Privacy and identity</p>
         <p style={{ marginBottom:12 }}>Snapsa uses zero-knowledge proofs (ZKPs) to create your digital identity, so your account does not have to be tied to your personal phone number or email. Some details, such as usernames, are not encrypted so the app stays easy to use and people can be found.</p>
@@ -12177,18 +12177,18 @@ const GetVerifiedScreen = ({ onClose, showToast }) => {
     <div style={{ display:'flex', flexDirection:'column', height:'100%', background:'transparent', position:'relative', zIndex:1 }}>
       <div style={{ display:'flex', alignItems:'center', gap:12, padding:'12px 16px', borderBottom:`1px solid ${S.border}` }}>
         <button onClick={onClose} style={{ background:'none', border:'none', cursor:'pointer' }}><ArrowLeft size={20} style={{ color:'white' }}/></button>
-        <h2 style={{ color:'white', fontWeight:700 }}>Get Snapzap Pro</h2>
+        <h2 style={{ color:'white', fontWeight:700 }}>Get Snapsa Pro</h2>
       </div>
       <div style={{ flex:1, overflowY:'auto', padding:16 }}>
         <div style={{ textAlign:'center', padding:'8px 0 18px' }}>
           <div style={{ display:'inline-flex', transform:'scale(2.2)', margin:'14px 0 18px' }}><SnapsaVerifiedBadge size={20}/></div>
-          <p style={{ color:'white', fontWeight:800, fontSize:20 }}>Snapzap Pro</p>
+          <p style={{ color:'white', fontWeight:800, fontSize:20 }}>Snapsa Pro</p>
           <p style={{ color:S.gray, fontSize:13, marginTop:4 }}>Official recognition for professionals and public figures</p>
         </div>
 
         <div style={card}>
-          <p style={{ color:'white', fontWeight:700, fontSize:14, marginBottom:8 }}>Snapzap Pro perks</p>
-          {['Post videos up to 30 minutes long', 'Scheduled messages', 'See messages the other person deleted, ghosted or edited', '50% back when you convert gifts to coins (everyone else gets 25%)', 'The pink Snapzap Pro badge next to your name'].map(t => (
+          <p style={{ color:'white', fontWeight:700, fontSize:14, marginBottom:8 }}>Snapsa Pro perks</p>
+          {['Post videos up to 30 minutes long', 'Scheduled messages', 'See messages the other person deleted, ghosted or edited', '50% back when you convert gifts to coins (everyone else gets 25%)', 'The pink Snapsa Pro badge next to your name'].map(t => (
             <p key={t} style={{ color:'#ddd', fontSize:13, margin:'6px 0', lineHeight:1.45 }}>⭐ {t}</p>
           ))}
         </div>
@@ -12395,7 +12395,7 @@ const PrivacySettings = ({ onClose, showToast }) => {
             </button>
             <button onClick={()=>setShowVerify(true)} style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 0', borderBottom:`1px solid ${S.border}`, background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
               <SnapsaVerifiedBadge size={18}/>
-              <span style={{ color:'white', fontSize:14, fontWeight:600, flex:1 }}>Get Snapzap Pro</span>
+              <span style={{ color:'white', fontSize:14, fontWeight:600, flex:1 }}>Get Snapsa Pro</span>
               <ChevronRight size={16} style={{ color:S.gray }}/>
             </button>
                         <button onClick={()=>setShowBlocked(true)} style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 0', borderBottom:`1px solid ${S.border}`, background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
