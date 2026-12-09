@@ -898,7 +898,7 @@ const makeWatermarkOverlay = async (username, opts = {}) => {
   } catch { return ''; }
 };
  
-const isActingOfficial = () => { try { return localStorage.getItem('snapsa_act_as') === 'official'; } catch { return false; } };
+const isActingOfficial = () => { try { return localStorage.getItem('snapsa_act_as') === 'official' && !!localStorage.getItem('snapsa_official_id'); } catch { return false; } };
 const fmtWatch = (ms) => { const t = Math.max(0, Math.floor((ms || 0) / 1000)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
 const snapFetchNetwork = (path, opts = {}) => {
   
@@ -14664,6 +14664,7 @@ const ActAsOfficialCard = ({ showToast }) => {
         const r = await snapFetch('/snapsa/founder/official/ensure', { method:'POST', body:'{}' });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) { showToast?.(d.error || 'Could not open Snapsa Technologies', 'error'); setBusy(false); return; }
+        localStorage.setItem('snapsa_official_id', d.id);     
         localStorage.setItem('snapsa_act_as', 'official');
       } else localStorage.removeItem('snapsa_act_as');
     } catch { showToast?.('Could not switch right now', 'error'); setBusy(false); return; }
@@ -18455,12 +18456,17 @@ const sendOutboxItem = (it) => {
   return snapFetch(it.kind === 'story' ? '/snapsa/stories' : `/snapsa/messages/${it.target}`, { method: 'POST', body: fd });
 };
 
-const SnapsaAppInner = ({ onClose, currentUser: currentUserProp, userData, followers=[], following=[], timeline=[], showToast: showToastRaw, authToken, api, useAuth }) => {
+const SnapsaAppInner = ({ onClose, currentUser: currentUserProp, userData: userDataProp, followers=[], following=[], timeline=[], showToast: showToastRaw, authToken, api, useAuth }) => {
   // Never show server addresses or technical network text to people: those become a plain "Network error".
   const showToast = React.useMemo(() => showToastRaw ? (m, t) => showToastRaw(friendlyError(m), t) : showToastRaw, [showToastRaw]);
   // The signed-in token is the source of truth for "who am I". If the user object carries a different _id
   // (e.g. an old WernTjat id) own videos/chats were treated as someone else's and chat deletes hit the wrong chat.
+    const userData = isActingOfficial() ? null : userDataProp;
   const currentUser = React.useMemo(() => {
+    if (isActingOfficial()) {
+      const id = localStorage.getItem('snapsa_official_id');
+      return { _id: id, id, name: 'Snapsa Technologies', displayName: 'Snapsa Technologies' };
+    }
     try {
       const tok = getSnapToken() || authToken;
       const b = tok && tok.split('.')[1];
