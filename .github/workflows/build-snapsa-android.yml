@@ -34,7 +34,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: 'gradle'
 
       - name: Install dependencies
         working-directory: SnapsaApp
@@ -185,6 +184,16 @@ jobs:
               rewriteRepos(settings.dependencyResolutionManagement.repositories)
           }
           EOF
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('SnapsaApp/android/**/*.gradle*', 'SnapsaApp/android/**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Build signed SNAPSA release APK
         working-directory: SnapsaApp/android
