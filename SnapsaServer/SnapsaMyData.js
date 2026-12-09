@@ -7,7 +7,7 @@
 //   import { registerMyData } from './SnapsaMyData.js';
 //   registerMyData(app, { mongoose, snapAuthRequired, decField, models: { ... } });
 
-const SECRET_KEY = /password|^pass$|hash$|salt$|secret|token$|^pin$|^otp|privateKey|encryptedIdentity|identityIv|setupProof|^seed$/i;
+const SECRET_KEY = /pass(word)?|hash|salt|secret|token|^pin$|otp|private|encryptedIdentity|identityIv|setupProof|seed/i;
 const HIDDEN = '[hidden for your safety — stored, but never shown]';
 
 // Field-level flags: a field name pattern -> why it is (or is not) needed.
@@ -34,11 +34,11 @@ function buildSections(M, uid) {
       why: 'Needed to sign you in. The secret parts are encrypted and never shown, even to you here.' },
     { id: 'profile', title: 'Your profile', model: 'SnapsaProfile', q: { userId: U }, necessity: 'needed',
       purpose: 'Username, bio, picture, privacy choices, inventory.', why: 'This is what other people see.' },
-    { id: 'messages', title: 'Your messages', model: 'SnapsaMessage', q: { $or: [{ senderId: U }, { receiverId: U }], deletedForUserIds: { $ne: U } }, sort: { createdAt: -1 }, limit: 1000,
+    { id: 'messages', title: 'Your messages', model: 'SnapsaMessage', q: { $or: [{ senderId: U }, { receiverId: U }] }, sort: { createdAt: -1 }, limit: 1000,
       necessity: 'review',
       purpose: 'Chats you sent and received.',
       why: 'Needed so chats sync and you can read them on any phone.',
-      flagWhy: 'Message text is kept on the server in readable form (not end-to-end encrypted).' },
+      flagWhy: 'See "storage" for exactly how your messages are kept.' },
     { id: 'chatState', title: 'Chat settings (hidden / cleared)', model: 'SnapsaChatState', q: { userId: U }, necessity: 'useful', purpose: 'Which chats you hid or cleared.', why: 'Keeps cleared chats cleared.' },
     { id: 'ghost', title: 'Ghost Mode settings', model: 'SnapsaChatGhost', q: { userId: U }, necessity: 'useful', purpose: 'Chats where you turned Ghost Mode on.', why: 'Needed to make your messages vanish on time.' },
     { id: 'videos', title: 'Your videos', model: 'SnapsaVideo', q: { authorId: U }, sort: { createdAt: -1 }, limit: 500, necessity: 'needed', purpose: 'Videos you posted.', why: 'Your content.' },
@@ -91,6 +91,49 @@ function clean(value, hideExtra, decField, notes, depth = 0) {
     return out;
   }
   return value;
+}
+
+// Counts how your content is REALLY stored, by looking at the raw database records (not the readable copy).
+async function storageReport(M, oid) {
+  const out = {};
+  const raw = (name) => (M[name] && M[name].collection) || null;
+  const enc = /^enc:v1:/;
+  const count = async (col, q) => { try { return await col.countDocuments(q); } catch { return null; } };
+  const fieldReport = async (name, ownerField, fields, extra) => {
+    const col = raw(name);
+    if (!col) return null;
+    const own = Array.isArray(ownerField) ? { $or: ownerField.map((f) => ({ [f]: oid })) } : { [ownerField]: oid };
+    const total = await count(col, own);
+    if (total === null) return null;
+    const hasText = { $and: [own, { $or: fields.map((f) => ({ [f]: { $type: 'string', $ne: '' } })) }] };
+    const withContent = await count(col, hasText);
+    const encrypted = await count(col, { $and: [own, { $or: fields.map((f) => ({ [f]: { $regex: '^enc:v1:' } })) }] });
+    const readable = await count(col, { $and: [own, { $or: fields.map((f) => ({ [f]: { $type: 'string', $regex: '^(?!enc:v1:).+' } })) }] });
+    return { total, withContent, encryptedAtRest: encrypted, storedReadable: readable, ...extra };
+  };
+  const messages = await fieldReport('SnapsaMessage', ['senderId', 'receiverId'], ['text', 'mediaFile'], {});
+  if (messages) {
+    const e2e = await count(raw('SnapsaMessage'), { $and: [{ $or: [{ senderId: oid }, { receiverId: oid }] }, { e2e: { $exists: true, $ne: null } }] });
+    messages.endToEnd = e2e;
+    messages.summary = `${e2e || 0} of ${messages.total} messages are end-to-end encrypted (the server can not read them). ${messages.storedReadable ? messages.storedReadable + ' older or non-text messages are stored with a server-side lock only (the server holds the key).' : 'None are stored readable.'}`;
+  }
+  const posts = await fieldReport('SnapsaPost', 'authorId', ['text', 'mediaFile', 'feeling', 'place', 'qa'], {});
+  if (posts) posts.summary = `${posts.encryptedAtRest || 0} of your ${posts.total} posts are stored locked in the database. The server unlocks them only to show them to people allowed to see them (your privacy settings still apply). ${posts.storedReadable ? posts.storedReadable + ' older posts are still stored readable until the one-time migration is run.' : ''}`.trim();
+  const stories = await fieldReport('SnapsaStory', 'authorId', ['text', 'mediaFile', 'qa', 'flipText'], {});
+  if (stories) stories.summary = `${stories.encryptedAtRest || 0} of your ${stories.total} stories are stored locked in the database. ${stories.storedReadable ? stories.storedReadable + ' older stories are still stored readable until the migration is run.' : ''}`.trim();
+  out.messages = messages; out.posts = posts; out.stories = stories;
+  out.keyDirectory = await (async () => { const c = raw('SnapsaE2EKey'); if (!c) return null; const k = await c.findOne({ userId: oid }, { projection: { keyHash: 1, updatedAt: 1 } }); return k ? { hasPublicKey: true, keyFingerprint: String(k.keyHash).slice(0, 16), updatedAt: k.updatedAt } : { hasPublicKey: false }; })().catch(() => null);
+  out.howItWorks = [
+    'Messages: locked on your phone before sending (post-quantum key exchange, then a key that changes after every message, AES-256-GCM). The server stores only scrambled text and does not hold the key. Your secret key never leaves your phone.',
+    'Posts and stories: locked in the database with AES-256-GCM. The server holds that key and unlocks posts only when showing them to someone allowed to see them. This protects against a stolen database, not against the server itself.',
+  ];
+  out.honestLimits = [
+    'Photos, videos and voice notes are not end-to-end encrypted yet. Only the link to them is locked in the database; the file itself sits on our media host.',
+    'If you reinstall Snapsa or use a new phone, old end-to-end messages can not be opened there (no key backup yet).',
+    'Comments on posts and live-location updates are not locked yet.',
+    'We can not read end-to-end messages, so moderators can only act on messages that people report to us from their own phone.',
+  ];
+  return out;
 }
 
 export function registerMyData(app, { mongoose, snapAuthRequired, decField, models = {} }) {
@@ -152,6 +195,16 @@ export function registerMyData(app, { mongoose, snapAuthRequired, decField, mode
         }
       } catch {}
 
+      let storage = null;
+      try { storage = await storageReport(M, oid); } catch (e) { console.warn('[my-data] storage report', e?.message); }
+      const msgSec = sections.find((x) => x.id === 'messages');
+      if (msgSec && storage?.messages) {
+        const m = storage.messages;
+        msgSec.why = 'Needed so chats sync. Text is end-to-end encrypted where both people use the new version.';
+        msgSec.flag = !!m.storedReadable || !!(m.total && !m.endToEnd);
+        msgSec.flagWhy = msgSec.flag ? m.summary : '';
+        msgSec.necessity = msgSec.flag ? 'review' : 'needed';
+      }
       res.set('Cache-Control', 'no-store');
       res.json({
         generatedAt: new Date().toISOString(),
@@ -170,6 +223,7 @@ export function registerMyData(app, { mongoose, snapAuthRequired, decField, mode
           'Anonymous visit counts (country, device type) are kept without your name or account.',
           'Our hosting provider keeps normal server logs that include IP addresses for a short time.',
         ],
+        storage,
         sections,
       });
     } catch (e) {

@@ -30,7 +30,8 @@ const { User, Post, Like, Comment, Share, Follower, Notification, FollowRequest 
 
 const TARGETS = [
   { collection: 'snapsa_messages',  fields: ['text', 'mediaFile'] },
-  { collection: 'snapsa_stories',   fields: ['text', 'mediaFile'] },
+  { collection: 'snapsa_stories',   fields: ['text', 'mediaFile', 'qa', 'flipText'] },
+  { collection: 'snapsa_posts',     fields: ['text', 'mediaFile', 'feeling', 'place', 'qa', 'mood', 'moodLevel'] },
   { collection: 'snapsa_profiles',  fields: ['countryCode', 'countryName'] },
 ];
 
@@ -709,7 +710,7 @@ const snapsaStorySchema = new mongoose.Schema({
 }, { timestamps: true, collection: 'snapsa_stories' });
 snapsaStorySchema.index({ authorId: 1, expiresAt: 1 });
 snapsaStorySchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });   // stories are removed 24h after posting
-snapsaStorySchema.plugin(snapsaFieldCrypto, { fields: ['text', 'mediaFile'] }); // story content is stored encrypted
+snapsaStorySchema.plugin(snapsaFieldCrypto, { fields: ['text', 'mediaFile', 'qa', 'flipText'] }); // story content is stored encrypted
 const SnapsaStory = mongoose.models.SnapsaStory || mongoose.model('SnapsaStory', snapsaStorySchema);
 
 // ── Text posts ("Snapsa Post"): written updates with optional photo/video, mood, audience and burn-after-read
@@ -742,7 +743,7 @@ const snapsaPostSchema = new mongoose.Schema({
 }, { timestamps: true, collection: 'snapsa_posts' });
 snapsaPostSchema.index({ createdAt: -1 });
 snapsaPostSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });   // burn time reached → the post is deleted
-snapsaPostSchema.plugin(snapsaFieldCrypto, { fields: ['text', 'mediaFile'] });
+snapsaPostSchema.plugin(snapsaFieldCrypto, { fields: ['text', 'mediaFile', 'feeling', 'place', 'qa', 'mood', 'moodLevel'] }); // post content is stored encrypted
 const SnapsaPost = mongoose.models.SnapsaPost || mongoose.model('SnapsaPost', snapsaPostSchema);
 
 const snapsaMessageSchema = new mongoose.Schema({
@@ -761,6 +762,11 @@ const snapsaMessageSchema = new mongoose.Schema({
   deliveredAt: { type: Date, default: null }, 
   readAt: { type: Date, default: null },      
   listenedAt: { type: Date, default: null },   // voice message: the receiver actually played it
+  scheduledFor: { type: Date, default: null },                             // pink badge: the time this message is released to the other person
+  scheduledReleased: { type: Boolean, default: undefined },                // false while waiting, true once delivered (missing on normal messages)
+  keptEnc: { type: String, default: undefined },                           // pink badge: locked copy of a deleted / ghosted message so badge holders can still read it
+  editHistoryEnc: { type: [String], default: undefined },                  // pink badge: locked copies of what the message said before each edit
+  e2e: { type: mongoose.Schema.Types.Mixed, default: undefined },         // end-to-end encrypted text: { v, hs, ct:[base64…] }. The server can NOT read it.
   giftBox: { type: mongoose.Schema.Types.Mixed, default: undefined },     // Mystery Box in a chat: { boxId, opened, openedAt, reward }
   ghostInfo: { type: mongoose.Schema.Types.Mixed, default: undefined },   // chat notice: { on, hours } when someone switches ghost mode on/off
   callInfo: { kind: { type: String, default: null }, callType: { type: String, default: null }, duration: { type: Number, default: 0 }, callId: { type: String, default: null } },   // call bubbles in the chat
@@ -813,7 +819,7 @@ snapsaMessageSchema.post('save', function (doc) {
 const SnapsaMessage = mongoose.models.SnapsaMessage || mongoose.model('SnapsaMessage', snapsaMessageSchema);
 const buildSnapChatId = (a,b) => [a.toString(), b.toString()].sort().join('_');
 
-const snapMsgStatus = (m) => (m.type === 'voice' && m.listenedAt) ? 'listened' : m.readAt ? 'read' : m.deliveredAt ? 'delivered' : 'sent';
+const snapMsgStatus = (m) => m.scheduledReleased === false ? 'scheduled' : (m.type === 'voice' && m.listenedAt) ? 'listened' : m.readAt ? 'read' : m.deliveredAt ? 'delivered' : 'sent';
 
 const snapsaTrackSchema = new mongoose.Schema({
   title: { type: String, required: true },
@@ -2353,9 +2359,9 @@ function broadcastToUser(userId, message) {
 async function markDeliveredOnConnect(userId) {
   try {
     const now = new Date();
-    const pending = await SnapsaMessage.find({ receiverId: userId, deliveredAt: null }).select('_id senderId').lean();
+    const pending = await SnapsaMessage.find({ receiverId: userId, deliveredAt: null, scheduledReleased: { $ne: false } }).select('_id senderId').lean();
     if (!pending.length) return;
-    await SnapsaMessage.updateMany({ receiverId: userId, deliveredAt: null }, { deliveredAt: now });
+    await SnapsaMessage.updateMany({ receiverId: userId, deliveredAt: null, scheduledReleased: { $ne: false } }, { deliveredAt: now });
     const bySender = new Map();
     for (const m of pending) {
       const sid = String(m.senderId);
@@ -2543,7 +2549,7 @@ app.get('/snapsa/messages/threads/list', snapAuth, async (req, res) => {
         $match: {
           $or: [{ senderId: uid }, { receiverId: uid }],
           $nor: [{ hideFromSender: true, senderId: uid }],
-          $and: [{ $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] }],
+          $and: [{ $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] }, { scheduledReleased: { $ne: false } }],
         }
       },
       { $sort: { createdAt: -1 } },
@@ -2582,7 +2588,7 @@ app.get('/snapsa/messages/threads/list', snapAuth, async (req, res) => {
     
     const unreadByChat = new Map();
     const unreadRows = await SnapsaMessage.aggregate([
-      { $match: { receiverId: uid, readAt: null, $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }], unsent: { $ne: true } } },
+      { $match: { receiverId: uid, readAt: null, scheduledReleased: { $ne: false }, $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }], unsent: { $ne: true } } },
       { $group: { _id: '$chatId', count: { $sum: 1 } } },
     ]);
     for (const r of unreadRows) unreadByChat.set(String(r._id), r.count);
@@ -2652,7 +2658,7 @@ app.get('/snapsa/messages/unread-count', snapAuth, async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(req.userId)) return res.json({ count: 0 });
     
    const hiddenStates = await SnapsaChatState.find({ userId: req.userId }).lean();
-    const unreadQuery = { receiverId: req.userId, readAt: null };
+    const unreadQuery = { receiverId: req.userId, readAt: null, scheduledReleased: { $ne: false } };
     const hiddenClauses = hiddenStates
       .filter(s => s.hiddenAt || s.clearedAt)
       .map(s => ({ chatId: s.chatId, createdAt: { $lte: s.hiddenAt || s.clearedAt } }));
@@ -2664,6 +2670,142 @@ app.get('/snapsa/messages/unread-count', snapAuth, async (req, res) => {
 });
 
 registerSnapsaGroups(app, { snapAuth, uploadLimiter, uploadMessageMedia, uploadToCloudinary, cleanupTempFiles, config, SnapsaProfile, sendPushToUser, broadcastToUser, mediaUrl, path, fs, uuidv4, isSnapUserOnline });
+
+// ═════════ End-to-end encryption: key directory + chat handshake ═════════
+// Every phone makes a post-quantum (Kyber) key pair. The PUBLIC half is stored here so other phones can
+// start a secret chat with it. The SECRET half never leaves the phone. The first person to write in a chat
+// creates a "handshake" (a sealed box only the other phone can open); after that both phones share a chat key
+// that the server never sees. Messages then travel as scrambled text the server can not read.
+const snapsaE2EKeySchema = new mongoose.Schema({
+  userId:    { type: mongoose.Schema.Types.ObjectId, required: true, unique: true },
+  publicKey: { type: String, required: true },
+  keyHash:   { type: String, required: true },
+  updatedAt: { type: Date, default: Date.now },
+}, { collection: 'snapsa_e2e_keys', versionKey: false });
+const SnapsaE2EKey = mongoose.models.SnapsaE2EKey || mongoose.model('SnapsaE2EKey', snapsaE2EKeySchema);
+const snapsaE2EHandshakeSchema = new mongoose.Schema({
+  pair:            { type: String, required: true, unique: true },
+  initiatorId:     { type: mongoose.Schema.Types.ObjectId, required: true },
+  responderId:     { type: mongoose.Schema.Types.ObjectId, required: true },
+  ciphertext:      { type: String, required: true },
+  responderKeyHash:{ type: String, required: true },
+  createdAt:       { type: Date, default: Date.now },
+}, { collection: 'snapsa_e2e_handshakes', versionKey: false });
+const SnapsaE2EHandshake = mongoose.models.SnapsaE2EHandshake || mongoose.model('SnapsaE2EHandshake', snapsaE2EHandshakeSchema);
+const e2eKeyBytesOk = (b64, sizes) => typeof b64 === 'string' && b64.length < 4000 && /^[A-Za-z0-9+/=]+$/.test(b64) && sizes.includes(Buffer.from(b64, 'base64').length);
+const e2eHash = (b64) => crypto.createHash('sha256').update(b64).digest('hex');
+const E2E_PK_SIZES = [1184, 1568];   // Kyber768 / Kyber1024 public key
+const E2E_CT_SIZES = [1088, 1568];   // Kyber768 / Kyber1024 ciphertext
+const e2ePair = (a, b) => buildSnapChatId(a, b);
+
+// ── Recovery backup: your keys and read messages, locked on your phone with your recovery PIN. The server stores the
+// locked box only. It does not have the PIN, so it can not open it. ──
+const snapsaE2EBackupSchema = new mongoose.Schema({
+  userId:    { type: mongoose.Schema.Types.ObjectId, required: true, unique: true },
+  blob:      { type: String, required: true },
+  salt:      { type: String, required: true },
+  iter:      { type: Number, required: true },
+  size:      { type: Number, default: 0 },
+  updatedAt: { type: Date, default: Date.now },
+}, { collection: 'snapsa_e2e_backups', versionKey: false });
+const SnapsaE2EBackup = mongoose.models.SnapsaE2EBackup || mongoose.model('SnapsaE2EBackup', snapsaE2EBackupSchema);
+const e2eBackupReadLimiter = rateLimit({ windowMs: 15 * 60000, max: 30 });
+const E2E_BACKUP_MAX = 8 * 1024 * 1024;
+
+app.get('/snapsa/e2e/backup/meta', snapAuthRequired, async (req, res) => {
+  try {
+    const b = await SnapsaE2EBackup.findOne({ userId: req.userId }).select('size updatedAt').lean();
+    res.json({ exists: !!b, size: b?.size || 0, updatedAt: b?.updatedAt || null });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.get('/snapsa/e2e/backup', snapAuthRequired, e2eBackupReadLimiter, async (req, res) => {
+  try {
+    const b = await SnapsaE2EBackup.findOne({ userId: req.userId }).lean();
+    if (!b) return res.status(404).json({ error: 'No backup', code: 'NO_BACKUP' });
+    res.json({ blob: b.blob, salt: b.salt, iter: b.iter, updatedAt: b.updatedAt });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.put('/snapsa/e2e/backup', snapAuthRequired, async (req, res) => {
+  try {
+    const { blob, salt, iter } = req.body || {};
+    if (typeof blob !== 'string' || !/^[A-Za-z0-9+/=]+$/.test(blob) || blob.length < 40) return res.status(400).json({ error: 'Invalid backup' });
+    if (blob.length > E2E_BACKUP_MAX) return res.status(413).json({ error: 'The backup is too big', code: 'TOO_BIG' });
+    if (typeof salt !== 'string' || salt.length > 64 || !/^[A-Za-z0-9+/=]+$/.test(salt)) return res.status(400).json({ error: 'Invalid backup' });
+    if (!Number.isInteger(iter) || iter < 100000 || iter > 5000000) return res.status(400).json({ error: 'Invalid backup' });
+    await SnapsaE2EBackup.findOneAndUpdate({ userId: req.userId }, { $set: { blob, salt, iter, size: blob.length, updatedAt: new Date() } }, { upsert: true });
+    res.json({ success: true, size: blob.length });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.delete('/snapsa/e2e/backup', snapAuthRequired, async (req, res) => {
+  try { await SnapsaE2EBackup.deleteOne({ userId: req.userId }); res.json({ success: true }); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/snapsa/e2e/key', snapAuthRequired, async (req, res) => {
+  try {
+    const publicKey = req.body?.publicKey;
+    if (!e2eKeyBytesOk(publicKey, E2E_PK_SIZES)) return res.status(400).json({ error: 'Invalid public key' });
+    const keyHash = e2eHash(publicKey);
+    const prev = await SnapsaE2EKey.findOne({ userId: req.userId }).select('keyHash').lean();
+    if (prev && prev.keyHash === keyHash) return res.json({ success: true, changed: false });
+    await SnapsaE2EKey.findOneAndUpdate({ userId: req.userId }, { $set: { publicKey, keyHash, updatedAt: new Date() } }, { upsert: true });
+    // a new key means a new phone or a reinstall: old chat handshakes no longer fit, so start fresh ones
+    await SnapsaE2EHandshake.deleteMany({ $or: [{ initiatorId: req.userId }, { responderId: req.userId }] });
+    res.json({ success: true, changed: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/snapsa/e2e/key/:userId', snapAuthRequired, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ error: 'Invalid user' });
+    if (await hasBlockBetween(req.userId, req.params.userId)) return res.status(404).json({ error: 'No key' });
+    const k = await SnapsaE2EKey.findOne({ userId: req.params.userId }).select('publicKey keyHash updatedAt').lean();
+    if (!k) return res.status(404).json({ error: 'This person has not set up encryption yet', code: 'NO_KEY' });
+    res.json({ publicKey: k.publicKey, keyHash: k.keyHash, updatedAt: k.updatedAt });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/snapsa/e2e/handshake/:peerId', snapAuthRequired, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.peerId)) return res.status(400).json({ error: 'Invalid user' });
+    const h = await SnapsaE2EHandshake.findOne({ pair: e2ePair(req.userId, req.params.peerId) }).lean();
+    if (!h) return res.status(404).json({ error: 'No handshake', code: 'NO_HANDSHAKE' });
+    const responderKey = await SnapsaE2EKey.findOne({ userId: h.responderId }).select('keyHash').lean();
+    if (!responderKey || responderKey.keyHash !== h.responderKeyHash) {          // the responder changed keys: this one is stale
+      await SnapsaE2EHandshake.deleteOne({ _id: h._id });
+      return res.status(404).json({ error: 'No handshake', code: 'NO_HANDSHAKE' });
+    }
+    res.json({ id: String(h._id), initiatorId: String(h.initiatorId), responderId: String(h.responderId), ciphertext: h.ciphertext, responderKeyHash: h.responderKeyHash });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/snapsa/e2e/handshake/:peerId', snapAuthRequired, async (req, res) => {
+  try {
+    const peerId = req.params.peerId;
+    if (!mongoose.Types.ObjectId.isValid(peerId) || String(peerId) === String(req.userId)) return res.status(400).json({ error: 'Invalid user' });
+    if (await hasBlockBetween(req.userId, peerId)) return res.status(403).json({ error: "You can't message this user", code: 'BLOCKED' });
+    const { ciphertext, responderKeyHash } = req.body || {};
+    if (!e2eKeyBytesOk(ciphertext, E2E_CT_SIZES)) return res.status(400).json({ error: 'Invalid handshake' });
+    const peerKey = await SnapsaE2EKey.findOne({ userId: peerId }).select('keyHash').lean();
+    if (!peerKey) return res.status(404).json({ error: 'This person has not set up encryption yet', code: 'NO_KEY' });
+    if (peerKey.keyHash !== responderKeyHash) return res.status(409).json({ error: 'Their key changed. Try again', code: 'KEY_CHANGED' });
+    const pair = e2ePair(req.userId, peerId);
+    // first writer wins; if two people write at the same moment they both end up with the same handshake
+    await SnapsaE2EHandshake.updateOne({ pair }, { $setOnInsert: { pair, initiatorId: req.userId, responderId: peerId, ciphertext, responderKeyHash } }, { upsert: true }).catch(() => {});
+    const h = await SnapsaE2EHandshake.findOne({ pair }).lean();
+    res.json({ id: String(h._id), initiatorId: String(h.initiatorId), responderId: String(h.responderId), ciphertext: h.ciphertext, responderKeyHash: h.responderKeyHash });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// reads and checks the end-to-end part of a message request. Returns null (none), false (invalid) or the clean object.
+function parseE2EBody(raw) {
+  if (raw == null || raw === '') return null;
+  let o = raw;
+  if (typeof raw === 'string') { try { o = JSON.parse(raw); } catch { return false; } }
+  if (!o || o.v !== 1 || typeof o.hs !== 'string' || o.hs.length > 64 || !Array.isArray(o.ct) || !o.ct.length || o.ct.length > 8) return false;
+  for (const c of o.ct) if (typeof c !== 'string' || c.length > 5700 || !/^[A-Za-z0-9+/=]+$/.test(c)) return false;
+  return { v: 1, hs: o.hs, ct: o.ct };
+}
 
 app.post('/snapsa/messages/:userId', snapAuth, uploadLimiter, uploadMessageMedia.single('media'), async (req, res) => {
   let tempPath = null;
@@ -2730,10 +2872,26 @@ app.post('/snapsa/messages/:userId', snapAuth, uploadLimiter, uploadMessageMedia
       const gs = await SnapsaChatGhost.findOne({ userId: req.userId, chatId }).lean();
       if (gs && gs.hours > 0) ghostExpires = new Date(Date.now() + gs.hours * 3600000);
     } catch {}
+    const e2eBody = parseE2EBody(req.body.e2e);
+    if (e2eBody === false) { cleanupTempFiles(tempPath); return res.status(400).json({ error: 'Invalid encrypted message' }); }
+    // pink badge: schedule the message for later. The server holds it and delivers it on time, even if the sender is offline then.
+    let scheduledFor = null;
+    if (req.body.scheduledFor) {
+      scheduledFor = new Date(req.body.scheduledFor);
+      const minMs = 30 * 1000, maxMs = 3 * 366 * 86400000;
+      if (isNaN(scheduledFor.getTime())) { cleanupTempFiles(tempPath); return res.status(400).json({ error: 'Pick a valid date and time' }); }
+      if (!(await getSnapsaVerifiedIds()).has(String(req.userId))) { cleanupTempFiles(tempPath); return res.status(403).json({ error: 'Scheduled messages are for pink badge members', code: 'NEEDS_BADGE' }); }
+      if (scheduledFor.getTime() < Date.now() + minMs) { cleanupTempFiles(tempPath); return res.status(400).json({ error: 'Pick a time in the future' }); }
+      if (scheduledFor.getTime() > Date.now() + maxMs) { cleanupTempFiles(tempPath); return res.status(400).json({ error: 'You can schedule up to 3 years ahead' }); }
+      if (req.body.burn === 'true' || req.body.burn === '1') { cleanupTempFiles(tempPath); return res.status(400).json({ error: 'Burn messages can not be scheduled' }); }
+      if (await SnapsaMessage.countDocuments({ senderId: req.userId, scheduledReleased: false }) >= 100) { cleanupTempFiles(tempPath); return res.status(400).json({ error: 'You can have up to 100 scheduled messages at once' }); }
+    }
+    const plainText = e2eBody ? '' : (req.body.text || '');     // an end-to-end message carries NO readable text for the server
     const msg = await SnapsaMessage.create({
       chatId, senderId: req.userId, receiverId: req.params.userId,
-      expiresAt: ghostExpires,
-      type, text: req.body.text || '', mediaFile, duration: Number(req.body.duration) || 0,
+      expiresAt: ghostExpires, e2e: e2eBody || undefined,
+      ...(scheduledFor ? { scheduledFor, scheduledReleased: false, createdAt: scheduledFor } : {}),
+      type, text: plainText, mediaFile, duration: Number(req.body.duration) || 0,
       fileName: type === 'file' ? String(req.file.originalname || 'file').slice(0, 120) : '', fileSize: type === 'file' ? req.file.size : 0,
       burn: req.body.burn === 'true' || req.body.burn === '1',
       replyContext, storySnapshot, hideFromSender,
@@ -2741,6 +2899,9 @@ app.post('/snapsa/messages/:userId', snapAuth, uploadLimiter, uploadMessageMedia
     // If the recipient's socket is already open, don't wait for their next
     // reconnect/ping to backfill delivery — mark it delivered immediately
     // so the sender's checks flip to gray double-check right away.
+    if (scheduledFor) {       // nothing is announced to the other person until the time comes
+      return res.json({ success: true, scheduled: true, message: { ...msg.toObject(), mediaUrl: mediaUrl(req, mediaFile), status: 'scheduled' } });
+    }
     if (await isSnapUserOnline(req.params.userId)) {
       msg.deliveredAt = new Date();
       await msg.save();
@@ -2750,7 +2911,7 @@ app.post('/snapsa/messages/:userId', snapAuth, uploadLimiter, uploadMessageMedia
     if (!msg.deliveredAt) {
       snapActorName(req.userId).then(name => sendPushToUser(req.params.userId, {
                 title: `@${name} sent you a message`,
-        body: msg.burn ? '🔥 Sent you a burn-after-read message' : type === 'text' ? `"${(req.body.text || '').slice(0, 100)}"` : ({ image: 'Sent you a photo', video: 'Sent you a video', audio: 'Sent you a voice message', voice: 'Sent you a voice message' }[type] || `Sent you a ${type}`),
+        body: msg.burn ? '🔥 Sent you a burn-after-read message' : (type === 'text' && msg.e2e) ? '🔒 New message' : type === 'text' ? `"${(req.body.text || '').slice(0, 100)}"` : ({ image: 'Sent you a photo', video: 'Sent you a video', audio: 'Sent you a voice message', voice: 'Sent you a voice message' }[type] || `Sent you a ${type}`),
         data: { type: 'new_message', chatId, senderId: req.userId },
       })).catch(() => {});
     }
@@ -3025,7 +3186,7 @@ app.get('/snapsa/messages/:userId', snapAuth, async (req, res) => {
     
     
     await SnapsaMessage.updateMany(
-      { chatId, receiverId: req.userId, deliveredAt: null },
+      { chatId, receiverId: req.userId, deliveredAt: null, scheduledReleased: { $ne: false } },
       { deliveredAt: new Date() }
     );
 
@@ -3033,15 +3194,29 @@ app.get('/snapsa/messages/:userId', snapAuth, async (req, res) => {
     const msgQuery = chatState?.clearedAt ? { chatId, createdAt: { $gt: chatState.clearedAt } } : { chatId };
     // newest 200, then put back in reading order (it used to load the OLDEST 200)
     const notExpired = { $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] };
-    const messages = (await SnapsaMessage.find({ $and: [msgQuery, notExpired] }).sort({ createdAt: -1 }).limit(200).lean()).reverse();
+    const notWaiting = { $or: [{ scheduledReleased: { $ne: false } }, { senderId: req.userId }] };   // someone else's scheduled message stays hidden until its time
+    const messages = (await SnapsaMessage.find({ $and: [msgQuery, notExpired, notWaiting] }).sort({ createdAt: -1 }).limit(200).lean()).reverse();
+    const viewerHasBadge = (await getSnapsaVerifiedIds()).has(String(req.userId));
     
     const visible = messages.filter(m => !(m.hideFromSender && String(m.senderId) === String(req.userId))).map(snapLocOverlay);
     res.json({
       messages: visible.map(m => {
         const deletedForMe = (m.deletedForUserIds || []).some(id => String(id) === String(req.userId));
-        const { deletedForUserIds, ...rest } = m;
+        const { deletedForUserIds, keptEnc, editHistoryEnc, ...rest } = m;
+        // Pink badge: you can still read what the other person deleted, ghosted or edited. Everyone else gets the normal view.
+        let kept, editHistory;
+        const actorId = m.deletedForEveryone ? String(m.deletedBy || m.senderId) : String(m.senderId);
+        if (viewerHasBadge && actorId !== String(req.userId)) {
+          if (keptEnc && (m.deletedForEveryone || m.unsent)) {
+            try { const k = JSON.parse(decField(keptEnc)); kept = { type: k.type, text: k.text || '', e2e: k.e2e || null, duration: k.duration || 0, fileName: k.fileName || '', mediaUrl: mediaUrl(req, k.mediaFile || '') }; } catch {}
+          }
+          if (editHistoryEnc && editHistoryEnc.length && String(m.senderId) !== String(req.userId)) {
+            editHistory = editHistoryEnc.map(x => { try { const k = JSON.parse(decField(x)); return { text: k.text || '', e2e: k.e2e || null, at: k.at }; } catch { return null; } }).filter(Boolean);
+          }
+        }
         return {
           ...rest,
+          ...(kept ? { kept } : {}), ...(editHistory && editHistory.length ? { editHistory } : {}),
           deletedForMe,
           // Once deleted for everyone, don't keep serving the original content —
           // the client renders a placeholder off deletedForEveryone/deletedBy instead.
@@ -3126,6 +3301,7 @@ app.delete('/snapsa/messages/message/:messageId', snapAuthRequired, async (req, 
       if (uid !== String(msg.senderId)) {
         return res.status(403).json({ error: 'Only the sender can delete a message for everyone' });
       }
+      if (!msg.deletedForEveryone && msg.scheduledReleased !== false) msg.keptEnc = snapKeepCopy(msg);
       msg.deletedForEveryone = true;
       msg.deletedBy = req.userId;
       await msg.save();
@@ -3184,6 +3360,48 @@ app.put('/snapsa/messages/:userId/ghost', snapAuthRequired, async (req, res) => 
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ── Scheduled messages: the server releases them on time, no matter whether the sender is online ──
+async function releaseScheduledMessages() {
+  try {
+    const due = await SnapsaMessage.find({ scheduledReleased: false, scheduledFor: { $lte: new Date() } }).sort({ scheduledFor: 1 }).limit(100);
+    for (const msg of due) {
+      const claimed = await SnapsaMessage.findOneAndUpdate({ _id: msg._id, scheduledReleased: false }, { $set: { scheduledReleased: true } });
+      if (!claimed) continue;                                 // another server instance took it
+      try {
+        if (await hasBlockBetween(msg.senderId, msg.receiverId)) { await SnapsaMessage.deleteOne({ _id: msg._id }); continue; }
+        const fresh = await SnapsaMessage.findById(msg._id);
+        if (!fresh || fresh.deletedForEveryone) continue;
+        if (await isSnapUserOnline(String(fresh.receiverId))) fresh.deliveredAt = new Date();
+        await fresh.save();
+        const out = { ...fresh.toObject(), mediaUrl: fresh.mediaFile, status: snapMsgStatus(fresh) };
+        broadcastToUser(String(fresh.receiverId), { type: 'snapsa_dm', message: out });
+        broadcastToUser(String(fresh.senderId), { type: 'snapsa_dm_updated', chatId: fresh.chatId, messageId: fresh._id });
+        if (!fresh.deliveredAt) {
+          snapActorName(fresh.senderId).then(name => sendPushToUser(fresh.receiverId, {
+            title: `@${name} sent you a message`,
+            body: fresh.e2e ? '🔒 New message' : fresh.type === 'text' ? `"${(fresh.text || '').slice(0, 100)}"` : 'Sent you a message',
+            data: { type: 'new_message', chatId: fresh.chatId, senderId: String(fresh.senderId) },
+          })).catch(() => {});
+        }
+      } catch (e) { console.error('[scheduled-release]', e.message); }
+    }
+  } catch (e) { console.error('[scheduled-release]', e.message); }
+}
+setInterval(releaseScheduledMessages, 20000).unref?.();
+setTimeout(releaseScheduledMessages, 8000).unref?.();     // catch up right after a restart
+
+app.delete('/snapsa/messages/message/:messageId/schedule', snapAuthRequired, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.messageId)) return res.status(400).json({ error: 'Invalid message' });
+    const r = await SnapsaMessage.deleteOne({ _id: req.params.messageId, senderId: req.userId, scheduledReleased: false });
+    if (!r.deletedCount) return res.status(404).json({ error: 'This message was already sent or does not exist' });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// locked copies kept for pink-badge readers (deleted / ghosted / edited messages)
+const snapKeepCopy = (m) => encField(JSON.stringify({ type: m.type, text: m.text || '', e2e: m.e2e || null, mediaFile: m.mediaFile || '', duration: m.duration || 0, fileName: m.fileName || '' }));
+const snapKeepEdit = (m) => encField(JSON.stringify({ text: m.text || '', e2e: m.e2e || null, at: new Date().toISOString() }));
 const snapMsgOwnUnseen = async (req, res) => {
   const msg = await SnapsaMessage.findById(req.params.messageId);
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return null; }
@@ -3196,8 +3414,19 @@ app.patch('/snapsa/messages/message/:messageId', snapAuthRequired, async (req, r
   try {
     const msg = await snapMsgOwnUnseen(req, res); if (!msg) return;
     if (msg.type !== 'text' || msg.burn || msg.callInfo?.kind) return res.status(400).json({ error: 'Only text messages can be edited' });
+    const e2eBody = parseE2EBody(req.body?.e2e);
+    if (e2eBody === false) return res.status(400).json({ error: 'Invalid encrypted message' });
+    if (e2eBody) {
+      msg.editHistoryEnc = [...(msg.editHistoryEnc || []), snapKeepEdit(msg)].slice(-10);
+      msg.e2e = e2eBody; msg.text = ''; msg.editedAt = new Date();
+      await msg.save();
+      broadcastToUser(String(msg.receiverId), { type: 'snapsa_dm_updated', chatId: msg.chatId, messageId: msg._id });
+      return res.json({ success: true, e2e: e2eBody, editedAt: msg.editedAt });
+    }
     const text = String(req.body?.text || '').trim().slice(0, 4000);
     if (!text) return res.status(400).json({ error: 'The message can not be empty' });
+    msg.editHistoryEnc = [...(msg.editHistoryEnc || []), snapKeepEdit(msg)].slice(-10);
+    if (msg.e2e) msg.e2e = undefined;          // an unencrypted edit replaces an encrypted message
     msg.text = text; msg.editedAt = new Date();
     await msg.save();
     broadcastToUser(String(msg.receiverId), { type: 'snapsa_dm_updated', chatId: msg.chatId, messageId: msg._id });
@@ -3208,7 +3437,8 @@ app.post('/snapsa/messages/message/:messageId/unsend', snapAuthRequired, async (
   try {
     const msg = await snapMsgOwnUnseen(req, res); if (!msg) return;
     if (msg.type === 'system' || msg.type === 'location' || msg.type === 'gift') return res.status(400).json({ error: 'This message can not be unsent' });
-    msg.unsent = true; msg.unsentAt = new Date(); msg.text = ''; msg.mediaFile = ''; msg.reactions = [];
+    msg.keptEnc = snapKeepCopy(msg);
+    msg.unsent = true; msg.unsentAt = new Date(); msg.text = ''; msg.mediaFile = ''; msg.reactions = []; msg.e2e = undefined;
     await msg.save();
     broadcastToUser(String(msg.receiverId), { type: 'snapsa_dm_updated', chatId: msg.chatId, messageId: msg._id });
     res.json({ success: true });
@@ -3224,7 +3454,7 @@ app.post('/snapsa/messages/:userId/read', snapAuth, async (req, res) => {
     const chatId = buildSnapChatId(req.userId, req.params.userId);
     const now = new Date();
     await SnapsaMessage.updateMany(
-      { chatId, receiverId: req.userId, readAt: null },
+      { chatId, receiverId: req.userId, readAt: null, scheduledReleased: { $ne: false } },
       { readAt: now, deliveredAt: now, read: true }
     );
     res.json({ success: true });
@@ -9388,7 +9618,7 @@ function replayPendingCall(userId, ws) {
   pendingCalls.delete(key);
   if (Date.now() - p.ts > PENDING_CALL_MS) return;
   const out = (o) => { try { ws.send(JSON.stringify({ type: 'call_signal', callId: p.callId, callType: p.callType, from: p.from, ...o })); } catch {} };
-  out({ signal: 'offer', fromName: p.fromName, fromAvatar: p.fromAvatar, sdp: p.sdp });
+  out({ signal: 'offer', fromName: p.fromName, fromAvatar: p.fromAvatar, sdp: p.sdp, sec: p.sec });
   p.ice.forEach(c => out({ signal: 'ice', candidate: c }));
 }
 
@@ -9489,6 +9719,10 @@ app.post('/snapsa/call/signal', snapAuth, callSignalLimiter, async (req, res) =>
       sdpMLineIndex: req.body.candidate.sdpMLineIndex ?? null,
     } : undefined;
 
+    // call encryption: the caller's call key (locked inside the end-to-end chat) and the callee's "I accepted the encryption"
+    const secParsed = req.body.sec ? parseE2EBody(req.body.sec) : null;
+    const sec = secParsed || undefined;
+    const secAck = req.body.secAck === true ? true : undefined;
     if (type === 'offer') {
       if (await isBlockedBy(to, me) || await isBlockedBy(me, to)) return res.json({ success: true, delivered: false });
       if (await getAccountRestriction(to)) return res.json({ success: true, delivered: false });
@@ -9512,7 +9746,7 @@ app.post('/snapsa/call/signal', snapAuth, callSignalLimiter, async (req, res) =>
 
     if (online) {
       pendingCalls.delete(to);
-      deliverToSnapUser(to, { type: 'call_signal', signal: type, callId, callType, from: me, fromName, fromAvatar, sdp, candidate });
+      deliverToSnapUser(to, { type: 'call_signal', signal: type, callId, callType, from: me, fromName, fromAvatar, sdp, candidate, sec, secAck });
       return res.json({ success: true, delivered: true });
     }
 
@@ -9520,7 +9754,7 @@ app.post('/snapsa/call/signal', snapAuth, callSignalLimiter, async (req, res) =>
     if (type === 'offer') {
       const hasDevice = firebaseReady && (await SnapsaDeviceToken.countDocuments({ userId: to })) > 0;
       if (!hasDevice) return res.json({ success: true, delivered: false });
-      pendingCalls.set(to, { callId, from: me, fromName, fromAvatar, callType, sdp, ice: [], ts: Date.now() });
+      pendingCalls.set(to, { callId, from: me, fromName, fromAvatar, callType, sdp, sec, ice: [], ts: Date.now() });
       sendPushToUser(to, {
         title: `Incoming ${callType} call`, body: `@${fromName} is calling you on Snapsa`,
         data: { type: 'incoming_call', callId, senderId: me, callType },
