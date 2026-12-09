@@ -30,6 +30,8 @@ import { cacheVideoFile, getCachedVideoUrl, isVideoCached, saveFeedSnapshot, loa
 import { outboxAdd, outboxList, flushOutbox, isNetworkError } from './outbox';
 import * as apiCache from './native/apiCache';
 import * as vault from './native/SnapsaVault';
+import { E2ERecoveryPrompt } from './SnapsaRecovery';
+import { e2eStart, e2eEncrypt, e2eDecrypt, e2eOpenMessages, e2eOpenThreads, E2EPill } from './SnapsaE2E';
 import MyDataScreen from './MyData';
 import { registerForPush, playSnapsaPing } from './native/pushNotifications';
 import SnapsaCallHost from './SnapsaCall';
@@ -273,6 +275,29 @@ const fmt = n => {
   return String(n);
 };
 
+
+// Saves any picture / video / voice note / file to the phone (Gallery / Downloads on the Android app, a normal download in a browser).
+// Uses the saved offline copy first, so your own voice notes can be saved too.
+const downloadMediaFile = async (url, baseName, showToast) => {
+  if (!url) return;
+  try {
+    let blob = null;
+    try { blob = await vault.getMediaBlob(url); } catch {}
+    if (!blob) { const r = await fetch(url); if (!r.ok) throw new Error('fetch'); blob = await r.blob(); }
+    const t = blob.type || '';
+    const ext = /audio\/mp4|audio\/m4a|audio\/aac/.test(t) ? '.m4a' : /audio\/(ogg)/.test(t) ? '.ogg' : /audio/.test(t) ? '.webm' : /video\/webm/.test(t) ? '.webm' : /video/.test(t) ? '.mp4' : /png/.test(t) ? '.png' : /webp/.test(t) ? '.webp' : /image/.test(t) ? '.jpg' : '';
+    const name = /\.[a-z0-9]{2,4}$/i.test(baseName || '') ? baseName : `${baseName || 'snapsa_file'}${ext}`;
+    if (window.Capacitor?.isNativePlatform?.()) {
+      const { saveBlobToDevice } = await import('./native/saveMedia');
+      const r = await saveBlobToDevice(blob, name);
+      if (!r?.cancelled) showToast?.(`✅ Saved${r?.where ? ' to ' + r.where : ''}`, 'success');
+    } else {
+      const o = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = o; a.download = name; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(o), 4000);
+      showToast?.('✅ Downloaded', 'success');
+    }
+  } catch { showToast?.('Could not download. Check your connection', 'error'); }
+};
 
 const triggerBrowserDownload = (url, filename) => {
   if (!url) return;
@@ -3279,6 +3304,13 @@ const StoryViewer = ({ group, onClose, onNextGroup, currentUser, showToast }) =>
         )}
       </div>
 
+      {story.mediaFile && ['photo', 'video', 'voice'].includes(story.type) && (
+        <button aria-label="Save story" onClick={e => { e.stopPropagation(); downloadMediaFile(mediaHref(story.mediaFile), `snapsa_story_${story._id}`, showToast); }}
+          onMouseDown={e=>e.stopPropagation()} onTouchStart={e=>e.stopPropagation()} onTouchEnd={e=>e.stopPropagation()}
+          style={{ position:'absolute', top:76, right:12, zIndex:12, width:38, height:38, borderRadius:'50%', background:'rgba(0,0,0,.45)', border:'1px solid rgba(255,255,255,.3)', display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer' }}>
+          <Download size={18} style={{ color:'white' }}/>
+        </button>
+      )}
       {/* Bottom actions */}
       {!isOwn && (
         <div style={{ position:'absolute', bottom:32, left:12, right:12, zIndex:10, display:'flex', flexDirection:'column', gap:10 }} onClick={e=>e.stopPropagation()}>
@@ -15728,7 +15760,7 @@ const DMThreadsScreen = ({ currentUser, onOpenChat, refreshKey, isActive = true 
           } catch { return { ...t, otherUser: { id: otherId, authorName: 'User' } }; }
         }));
 
-        setThreads(hydrated.filter(Boolean));
+        setThreads(await e2eOpenThreads(hydrated.filter(Boolean)));
         setLoading(false);
       })
       .catch(err => {
@@ -16123,6 +16155,54 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
     snapFetch(`/snapsa/messages/${chatUser.id || chatUser._id}/ghost`).then(r => r.ok ? r.json() : null).then(d => d && setGhostHours(d.hours || 0)).catch(() => {});
   }, [chatUser?.id, chatUser?._id]);
     const [pending, setPending] = useState([]);
+  const [pendingPlain, setPendingPlain] = useState({});
+  const queuedUrls = useRef({});                  // a preview link for each message that is waiting for a connection
+  const queuedKind = (q) => { const f = q.file; if (!f) return 'text'; if (q.fields?.asFile) return 'file'; const t = f.type || ''; return /^audio\//.test(t) ? 'voice' : /^video\//.test(t) ? 'video' : /^image\//.test(t) ? 'photo' : 'file'; };
+  const queuedUrl = (q) => { if (!q.file) return null; if (!queuedUrls.current[q.id]) { try { queuedUrls.current[q.id] = URL.createObjectURL(q.file); } catch { return null; } } return queuedUrls.current[q.id]; };
+  useEffect(() => () => { Object.values(queuedUrls.current).forEach(u => { try { URL.revokeObjectURL(u); } catch {} }); }, []);
+  const [reveal, setReveal] = useState({});          // pink badge: which deleted / ghosted messages are opened
+  const [showOrig, setShowOrig] = useState({});      // pink badge: which edited messages show their original
+  const [schedOpen, setSchedOpen] = useState(false); // schedule-a-message sheet
+  const [schedWhen, setSchedWhen] = useState('');
+  const toLocalInput = (d) => { const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+  const schedLeft = (when, now) => { const ms = new Date(when).getTime() - now; if (ms <= 0) return 'sending now'; const m = Math.floor(ms/60000), d = Math.floor(m/1440), h = Math.floor((m%1440)/60); return d >= 1 ? `${d}d ${h}h` : h >= 1 ? `${h}h ${m%60}m` : `${Math.max(1, m)}m`; };
+  const sendScheduled = async () => {
+    const when = new Date(schedWhen);
+    if (isNaN(when.getTime()) || when.getTime() < Date.now() + 60000) { showToast?.('Pick a time at least a minute from now', 'error'); return; }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) { showToast?.('You need a connection to schedule a message, so our server can hold it for you', 'error'); return; }
+    const t = text; if (!t.trim()) return;
+    setSchedOpen(false); setText('');
+    try {
+      const fd = new FormData();
+      const sealed = await e2eEncrypt(String(chatUser.id || chatUser._id), t);
+      if (sealed) fd.append('e2e', JSON.stringify(sealed)); else fd.append('text', t);
+      fd.append('scheduledFor', when.toISOString());
+      const res = await snapFetch(`/snapsa/messages/${chatUser.id||chatUser._id}`, { method:'POST', body: fd });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setText(t); showToast?.(d.error || 'Could not schedule the message', 'error'); return; }
+      showToast?.(`⏰ Scheduled for ${when.toLocaleString([], { dateStyle:'medium', timeStyle:'short' })}`, 'info');
+      load();
+    } catch { setText(t); showToast?.('Could not schedule the message', 'error'); }
+  };
+  const cancelScheduled = async (m) => {
+    try {
+      const res = await snapFetch(`/snapsa/messages/message/${m._id}/schedule`, { method:'DELETE' });
+      if (res.ok) { setMessages(prev => prev.filter(x => x._id !== m._id)); showToast?.('Scheduled message cancelled', 'info'); } else showToast?.('It was already sent', 'info');
+    } catch { showToast?.('Could not cancel. Check your connection', 'error'); }
+    load();
+  };
+  const renderKept = (k, isOwn) => !k ? null : (
+    <div style={{ marginTop:6 }}>
+      {k.type === 'voice' && k.mediaUrl && <SnapVoiceMessageBubble src={k.mediaUrl} duration={k.duration} isOwn={isOwn} listened/>}
+      {k.type === 'photo' && k.mediaUrl && <img src={mediaHref(k.mediaUrl)} alt="" style={{ maxWidth:'100%', borderRadius:12, display:'block' }}/>}
+      {k.type === 'video' && k.mediaUrl && <video src={k.mediaUrl} controls playsInline style={{ maxWidth:'100%', borderRadius:12, display:'block' }}/>}
+      {k.type === 'file' && k.mediaUrl && <a href={k.mediaUrl} style={{ color:'#e7c6ff', fontSize:13 }}>📎 {k.fileName || 'File'}</a>}
+      {k.text ? <div style={{ color:'white', fontSize:15, lineHeight:1.4, whiteSpace:'pre-wrap', wordBreak:'break-word' }}>{k.text}</div> : null}
+    </div>
+  );
+  useEffect(() => {      // show your own waiting encrypted messages as readable text
+    pending.forEach(q => { if (q.fields?.e2e && pendingPlain[q.id] === undefined) { let o = null; try { o = JSON.parse(q.fields.e2e); } catch {} if (o) e2eDecrypt(String(chatUser.id || chatUser._id), o).then(t => { if (t != null) setPendingPlain(p => ({ ...p, [q.id]: t })); }); } });
+  }, [pending]);
   useEffect(() => {
     const otherId = String(chatUser.id || chatUser._id);
     const refresh = () => outboxList('dm').then(l => setPending(l.filter(x => String(x.target) === otherId))).catch(() => {});
@@ -16139,8 +16219,9 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
   const knownIdsRef = useRef(null);    // ids we have already seen, to know when a NEW message arrives
   const isActiveRef = useRef(isActive); isActiveRef.current = isActive;
   const load = () => snapFetch(`/snapsa/messages/${chatUser.id||chatUser._id}`, { cache:'no-store' })
-    .then(r=>r.ok?r.json():null).then(d=>{
+    .then(r=>r.ok?r.json():null).then(async d=>{
       if (!d?.messages) return;
+      d = { ...d, messages: await e2eOpenMessages(String(chatUser.id||chatUser._id), d.messages) };   // unlock end-to-end messages on this phone
       const me = String(currentUser?._id || currentUser?.id || '');
       if (knownIdsRef.current && isActiveRef.current && document.visibilityState !== 'hidden'
           && d.messages.some(m => !knownIdsRef.current.has(String(m._id)) && String(m.senderId) !== me && m.type !== 'system')) playIncoming();
@@ -16237,7 +16318,8 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
     if (t === m.text) return;
     setMessages(prev => prev.map(x => x._id === m._id ? { ...x, text: t, editedAt: new Date().toISOString() } : x));
     try {
-      const res = await snapFetch(`/snapsa/messages/message/${m._id}`, { method: 'PATCH', body: JSON.stringify({ text: t }) });
+      const sealed = await e2eEncrypt(String(chatUser.id || chatUser._id), t);
+      const res = await snapFetch(`/snapsa/messages/message/${m._id}`, { method: 'PATCH', body: JSON.stringify(sealed ? { e2e: sealed } : { text: t }) });
       if (!res.ok) { const err = await res.json().catch(() => ({})); showToast?.(err.code === 'SEEN' ? 'They already saw it, so it can no longer be edited' : (err.error || 'Could not edit the message'), 'error'); load(); }
     } catch { load(); showToast?.('Could not edit the message', 'error'); }
   };
@@ -16289,6 +16371,10 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
     if (burnNext) fd.append('burn', 'true');
     const extraFields = { ...(opts.asFile ? { asFile: '1' } : {}), ...(burnNext ? { burn: 'true' } : {}) };
     const queuedText = text;
+    // end-to-end: plain text messages are locked on this phone before they leave it. If locking is not possible the
+    // message still sends (the pill turns amber/red so you know)
+    let sealedMsg = null;
+    if (!opts.file && !burnNext && queuedText.trim()) { sealedMsg = await e2eEncrypt(String(chatUser.id || chatUser._id), queuedText); if (sealedMsg) { fd.set('text', ''); fd.set('e2e', JSON.stringify(sealedMsg)); } }
     if (burnNext) setBurnNext(false);
     setText('');
     // show the message straight away (clock icon) — the drop sound + first tick come when the server has it
@@ -16302,7 +16388,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
     const queueIt = async () => {
       dropTmp();
       try {
-        await outboxAdd({ kind: 'dm', target: String(chatUser.id || chatUser._id), fields: { text: queuedText, ...(opts.duration ? { duration: opts.duration } : {}), ...extraFields }, file: opts.file || null });
+        await outboxAdd({ kind: 'dm', target: String(chatUser.id || chatUser._id), fields: { ...(sealedMsg ? { e2e: JSON.stringify(sealedMsg) } : { text: queuedText }), ...(opts.duration ? { duration: opts.duration } : {}), ...extraFields }, file: opts.file || null });
         showToast?.('No connection. Your message will send when you are online', 'info');
       } catch { showToast?.('Failed to send', 'error'); }
     };
@@ -16476,7 +16562,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
 
   return (
     <div style={{ display:'flex', flexDirection:'column', height:'100%', background:'#0B0B14', position:'relative', zIndex:1 }}>
-      
+      {isActive && <E2EPill peerId={String(chatUser.id || chatUser._id)} bottom={88} onTap={(m) => showToast?.(m, 'info')} />}
       {/* THE NEW BACKGROUND */}
       <div style={{
         position: 'absolute', inset: 0, zIndex: 0, pointerEvents: 'none',
@@ -16557,7 +16643,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
             <p style={{ color:S.gray, fontSize:13 }}>No messages yet. Say hi 👋</p>
           </div>
         )}
-        {groupMessagesByDate([...shownMessages, ...pending.map(q => ({ _id: 'q_' + q.id, senderId: currentUser?._id || currentUser?.id, type: 'text', text: q.fields?.text || (q.file ? '📎 Media waiting to send' : ''), createdAt: new Date(q.createdAt).toISOString(), status: 'queued', _queued: true }))]).map(entry => {
+        {groupMessagesByDate([...shownMessages, ...pending.map(q => ({ _id: 'q_' + q.id, senderId: currentUser?._id || currentUser?.id, type: queuedKind(q), mediaUrl: queuedUrl(q), duration: Number(q.fields?.duration) || 0, fileName: q.file?.name, text: q.fields?.text || (q.fields?.e2e ? (pendingPlain[q.id] ?? '🔒 …') : '') || '', createdAt: new Date(q.createdAt).toISOString(), status: 'queued', _queued: true }))]).map(entry => {
           if (entry.type === 'divider') {
             return (
               <div key={entry.key} style={{ display:'flex', alignItems:'center', justifyContent:'center', margin:'6px 0' }}>
@@ -16652,14 +16738,23 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                   /* Notice we make the card bubble slightly translucent so the background peeks through */
                   : { position:'relative', background: (isOwn ? bubbleColours.mine : bubbleColours.theirs).bg, borderRadius: isOwn?'22px 22px 6px 22px':'22px 22px 22px 6px', padding:'10px 16px 7px', border: (isOwn ? bubbleColours.mine : bubbleColours.theirs).border, boxShadow: (isOwn ? bubbleColours.mine : bubbleColours.theirs).glow, transition:'background 1.5s ease', userSelect:'none', touchAction:'pan-y' }}>
                 {(m.deletedForEveryone || m.deletedForMe) ? (
+                  m.deletedForEveryone && m.kept ? (
+                    <div>
+                      <span style={{ display:'inline-flex', alignItems:'center', gap:4, color:'#fca5a5', fontSize:10.5, fontWeight:800, letterSpacing:.4, background:'rgba(239,68,68,.16)', borderRadius:999, padding:'2px 8px' }}><Trash2 size={10}/> DELETED</span>
+                      {renderKept(m.kept, isOwn)}
+                    </div>
+                  ) : (
                   <span style={{ display:'flex', alignItems:'center', gap:6, color:isOwn?'rgba(255,255,255,0.7)':S.gray, fontSize:13.5, fontStyle:'italic' }}>
                     <Trash2 size={13}/>
                     {m.deletedForEveryone
                       ? (isOwn ? 'You deleted this message for everyone' : `${chatUser.authorName || chatUser.username} deleted this message for everyone`)
                       : 'You deleted this message for you'}
-                  </span>
+                  </span>)
                 ) : m.unsent ? (
-                  <span style={{ display:'flex', alignItems:'center', gap:6, color:'rgba(255,255,255,0.85)', fontSize:12.5, fontWeight:800, letterSpacing:.4, padding:'2px 0 4px' }}>{isOwn ? '👻 YOU PUT THIS MESSAGE ON GHOST MODE' : '👻 THIS MESSAGE WAS PUT ON GHOST MODE BY SENDER'}</span>
+                  <div>
+                    <span onClick={m.kept ? (e) => { e.stopPropagation(); setReveal(r => ({ ...r, [m._id]: !r[m._id] })); } : undefined} style={{ display:'flex', alignItems:'center', gap:6, color:'rgba(255,255,255,0.85)', fontSize:12.5, fontWeight:800, letterSpacing:.4, padding:'2px 0 4px', cursor: m.kept ? 'pointer' : 'default' }}>{isOwn ? '👻 YOU PUT THIS MESSAGE ON GHOST MODE' : '👻 THIS MESSAGE WAS PUT ON GHOST MODE BY SENDER'}{m.kept ? <span style={{ fontSize:10.5, background:'rgba(255,255,255,.18)', borderRadius:999, padding:'1px 8px', marginLeft:4 }}>{reveal[m._id] ? 'hide' : 'tap to see'}</span> : null}</span>
+                    {m.kept && reveal[m._id] && renderKept(m.kept, isOwn)}
+                  </div>
                 ) : lockedHide ? (
                   <span style={{ color:'white', fontSize:14, fontWeight:800, letterSpacing:.6, display:'flex', alignItems:'center', gap:6, padding:'2px 0 4px' }}>👻 ENCRYPTED</span>
                 ) : (<>
@@ -16735,13 +16830,23 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                   </button>
                 )}
                                 {!m.burn && m.type==='voice' && <SnapVoiceMessageBubble src={m.mediaUrl} duration={m.duration} isOwn={isOwn} listened={!!m.listenedAt} onListened={() => { if (m.listenedAt) return; m.listenedAt = new Date().toISOString(); snapFetch(`/snapsa/messages/${m._id}/listened`, { method:'POST' }).catch(()=>{}); }}/>}
+                {m.editHistory?.length > 0 && showOrig[m._id] && (
+                  <div style={{ marginTop:6, padding:'6px 10px', borderRadius:10, background:'rgba(0,0,0,.28)', borderLeft:'3px solid #ec4899' }}>
+                    <div style={{ color:'#f9a8d4', fontSize:10.5, fontWeight:800, letterSpacing:.4 }}>BEFORE THE EDIT</div>
+                    {m.editHistory.map((h, i) => <div key={i} style={{ color:'rgba(255,255,255,.9)', fontSize:13.5, whiteSpace:'pre-wrap', wordBreak:'break-word' }}>{h.text}</div>)}
+                  </div>
+                )}
                 {/* time + read ticks sit inside the bubble (text and voice); photos/videos keep them underneath */}
                 {!isMediaOnly && (
                   <div style={{ display:'flex', justifyContent:'flex-end', alignItems:'center', gap:5, marginTop:3 }}>
                     {m.expiresAt && <span style={{ color:'rgba(255,255,255,.72)', fontSize:11 }}>👻 {ghostLeftLabel(m.expiresAt, nowTick)}</span>}
-                    {m.editedAt && <span style={{ color:'rgba(255,255,255,.72)', fontSize:11, fontStyle:'italic' }}>edited</span>}
+                    {m.editedAt && (m.editHistory?.length
+                      ? <span onClick={(e) => { e.stopPropagation(); setShowOrig(o => ({ ...o, [m._id]: !o[m._id] })); }} style={{ color:'#fff', fontSize:11, fontStyle:'italic', textDecoration:'underline', cursor:'pointer' }}>edited{showOrig[m._id] ? ' ▾' : ' ▸'}</span>
+                      : <span style={{ color:'rgba(255,255,255,.72)', fontSize:11, fontStyle:'italic' }}>edited</span>)}
                     <span style={{ color:'rgba(255,255,255,.72)', fontSize:11.5 }}>{formatMsgTime(m.createdAt)}</span>
-                    {isOwn && <MsgStatusMoon status={status} readAt={m.readAt} onTapRead={() => setSeenPopupAt({ readAt: m.readAt, listenedAt: m.listenedAt, voice: m.type==='voice' })}/>}
+                    {isOwn && m.scheduledReleased === false
+                      ? <span style={{ color:'#fff', fontSize:11, fontWeight:700, display:'inline-flex', alignItems:'center', gap:4 }}>⏰ {schedLeft(m.scheduledFor, nowTick)}<span onClick={(e) => { e.stopPropagation(); cancelScheduled(m); }} style={{ marginLeft:4, textDecoration:'underline', cursor:'pointer', opacity:.85 }}>cancel</span></span>
+                      : isOwn && <MsgStatusMoon status={status} readAt={m.readAt} onTapRead={() => setSeenPopupAt({ readAt: m.readAt, listenedAt: m.listenedAt, voice: m.type==='voice' })}/>}
                   </div>
                 )}
                 </>)}
@@ -16817,6 +16922,9 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
               placeholder="Message..." style={{ flex:1, minWidth:0, background:'rgba(255,255,255,.07)', borderRadius:999, padding:'12px 18px', fontSize:16, color:'white', border:'none', outline:'none' }}/>
           </>
         )}
+        {text.trim() && !recording && !editingMsg && (
+          <button onClick={()=>{ const d = new Date(Date.now() + 3600000); d.setSeconds(0, 0); setSchedWhen(toLocalInput(d)); setSchedOpen(true); }} aria-label="Schedule message" style={{ background:'none', border:'none', cursor:'pointer', fontSize:22, padding:'0 2px', flexShrink:0 }}>⏰</button>
+        )}
         {text.trim() && !recording ? (
           <button onClick={()=>send()} style={{ background:'linear-gradient(135deg,#c21bff,#7a00e6)', borderRadius:'50%', width:48, height:48, border:'none', display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0, boxShadow:'0 0 14px rgba(180,0,255,.55)' }}>
             <Send size={20} style={{color:'white'}}/>
@@ -16860,6 +16968,13 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                 </span>
               </div>
             )}
+            {longPressMsg.mediaUrl && ['voice','photo','video','file'].includes(longPressMsg.type) && !longPressMsg.burn && !longPressMsg.deletedForEveryone && (
+              <button onClick={()=>{ const mm = longPressMsg; setLongPressMsg(null); downloadMediaFile(mediaHref(mm.mediaUrl), mm.fileName || `snapsa_${mm.type}_${Date.now()}`, showToast); }}
+                style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 20px', background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
+                <Download size={18} style={{ color:'white' }}/>
+                <span style={{ color:'white', fontWeight:600, fontSize:14 }}>Save to phone</span>
+              </button>
+            )}
             {String(longPressMsg.senderId) !== String(myId) && !chatUser?.isSystemAccount && (
               <button onClick={()=>{ setDmReport({ type:'message', id: longPressMsg._id || longPressMsg.id }); setLongPressMsg(null); }}
                 style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 20px', background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
@@ -16869,7 +16984,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
             )}
             {(() => {
               const m = longPressMsg;
-              const canChange = String(m.senderId) === String(myId) && !m.readAt && !m.listenedAt && !m._tmp && !m.unsent && !m.burn && m.status !== 'read';
+              const canChange = String(m.senderId) === String(myId) && m.scheduledReleased !== false && !m.readAt && !m.listenedAt && !m._tmp && !m.unsent && !m.burn && m.status !== 'read';
               if (!canChange) return null;
               return (<>
                 {m.type === 'text' && !m.callInfo?.kind && (
@@ -16901,6 +17016,25 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
               <X size={18} style={{ color:S.gray }}/>
               <span style={{ color:S.gray, fontWeight:600, fontSize:14 }}>Cancel</span>
             </button>
+          </div>
+        </div>
+      )}
+      {schedOpen && (
+        <div onClick={()=>setSchedOpen(false)} style={{ position:'fixed', inset:0, zIndex:700, background:'rgba(0,0,0,0.6)', display:'flex', alignItems:'flex-end', justifyContent:'center' }}>
+          <div onClick={e=>e.stopPropagation()} style={{ width:'100%', maxWidth:480, background:S.card, borderTopLeftRadius:16, borderTopRightRadius:16, padding:'8px 20px 24px' }}>
+            <div style={{ width:36, height:4, borderRadius:999, background:S.border, margin:'0 auto 8px' }}/>
+            <p style={{ color:'white', fontWeight:800, fontSize:15, textAlign:'center', margin:'6px 0 4px' }}>⏰ Schedule this message</p>
+            <p style={{ color:S.gray, fontSize:12, textAlign:'center', margin:'0 0 12px' }}>Pink badge feature. Snapsa's server keeps it and delivers it at the time you pick, even if your phone is off. Any date up to 3 years ahead.</p>
+            <input type="datetime-local" value={schedWhen} min={toLocalInput(new Date(Date.now() + 60000))} onChange={e=>setSchedWhen(e.target.value)}
+              style={{ width:'100%', boxSizing:'border-box', background:'rgba(255,255,255,.08)', border:`1px solid ${S.border}`, color:'white', borderRadius:12, padding:'12px 14px', fontSize:16, colorScheme:'dark' }}/>
+            <div style={{ display:'flex', gap:8, margin:'10px 0 14px', flexWrap:'wrap' }}>
+              {[['In 1 hour', 3600000], ['Tomorrow 8:00', 'tm'], ['In 1 week', 7*86400000]].map(([l, v]) => (
+                <button key={l} onClick={()=>{ let d; if (v === 'tm') { d = new Date(); d.setDate(d.getDate()+1); d.setHours(8,0,0,0); } else d = new Date(Date.now()+v); setSchedWhen(toLocalInput(d)); }}
+                  style={{ background:'rgba(255,255,255,.08)', border:'none', color:'white', borderRadius:999, padding:'7px 12px', fontSize:12.5, cursor:'pointer' }}>{l}</button>
+              ))}
+            </div>
+            <button onClick={sendScheduled} style={{ width:'100%', background:'linear-gradient(135deg,#c21bff,#7a00e6)', border:'none', color:'white', fontWeight:800, fontSize:15, padding:'13px 0', borderRadius:12, cursor:'pointer' }}>Schedule</button>
+            <button onClick={()=>setSchedOpen(false)} style={{ width:'100%', background:'none', border:'none', color:S.gray, fontWeight:600, fontSize:14, padding:'12px 0 0', cursor:'pointer' }}>Cancel</button>
           </div>
         </div>
       )}
@@ -18236,6 +18370,8 @@ const SnapsaAppInner = ({ onClose, currentUser: currentUserProp, userData, follo
   const [showLiveStats,  setShowLiveStats]  = useState(false);
 
   const uid = currentUser?._id||'';
+  // end-to-end encryption: make/load this phone's keys and publish the public half
+  useEffect(() => { if (uid) e2eStart(uid, snapFetch); }, [uid]);
   const [snapsaUsername, setSnapsaUsername] = useState(()=>localStorage.getItem(`snapsa_un_${uid}`)||'');
   const [snapsaAvatar,   setSnapsaAvatar]   = useState(()=>localStorage.getItem(`snapsa_avatar_${uid}`)||null);
   const [snapsaBio,      setSnapsaBio]      = useState(()=>localStorage.getItem(`snapsa_bio_${uid}`)||'');
@@ -18846,6 +18982,7 @@ useEffect(() => {
 {activeTab !== 'feed' && <TransferBars floating />}
 {showStories && <StoriesScreen onClose={()=>setShowStories(false)} snapFetch={snapFetch} mediaHref={mediaHref} showToast={showToast} currentUser={currentUser} ownAvatar={snapsaAvatar} StoryViewer={StoryViewer} renderBadge={(g)=><AuthorBadges snapsaTier={g.authorSnapsaTier} size={13} crew={g.crew}/>} />}
 {showPosts && <PostsScreen onClose={()=>setShowPosts(false)} snapFetch={snapFetch} mediaHref={mediaHref} showToast={showToast} currentUser={currentUser} ownName={snapsaName||snapsaUsername} ownAvatar={snapsaAvatar} ownBadges={<AuthorBadges wernTier={currentUser?.tier} snapsaTier={snapsaTier} size={16}/>} renderBadges={(p)=><AuthorBadges wernTier={p.authorTier} snapsaTier={p.authorSnapsaTier} size={14}/>} />}
+<E2ERecoveryPrompt showToast={showToast}/>
 <SnapsaCallHost snapFetch={snapFetch} playPing={playSnapsaPing} showToast={showToast} selfAvatar={snapsaAvatar} mediaHref={mediaHref}/>
       <BottomNav activeTab={activeTab} onTabChange={handleTabChange} onCreatePress={()=>setShowCreate(true)}
         unreadNotifCount={unreadNotifCount} unreadMsgCount={unreadMsgCount} offlineMode={offlineMode}/>

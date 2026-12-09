@@ -2,6 +2,7 @@
 // 🚩 marks things that are kept but may not really be necessary.
 import { useState } from 'react';
 import { ArrowLeft, Download, ChevronDown, ChevronRight, Flag, ShieldCheck } from 'lucide-react';
+import { E2EBackupCard } from './SnapsaRecovery';
 
 const NEED = {
   needed: { label: 'Needed',  color: '#22c55e' },
@@ -31,10 +32,10 @@ export default function MyDataScreen({ onClose, snapFetch, showToast, S }) {
   const download = async () => {
     if (!data) return;
     try {
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const { saveBlobToDevice } = await import('./native/saveMedia');
-      const r = await saveBlobToDevice(blob, `snapsa-my-data-${new Date().toISOString().slice(0, 10)}.json`);
-      if (!r?.cancelled) showToast?.('✅ Your data copy was saved', 'success');
+      const { saveTextFile } = await import('./native/SaveFileSafe');
+      const r = await saveTextFile(`snapsa-my-data-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data, null, 2));
+      if (r.ok) showToast?.(`✅ Your data copy was saved to ${r.where}`, 'success');
+      else if (!r.cancelled) showToast?.('Could not save the file. Your phone refused. Check Snapsa storage permission in phone settings', 'error');
     } catch { showToast?.('Could not save the file', 'error'); }
   };
 
@@ -117,7 +118,19 @@ export default function MyDataScreen({ onClose, snapFetch, showToast, S }) {
             })}
             {!secs.length && <p style={{ color: S.gray, fontSize: 13, textAlign: 'center', padding: 20 }}>Nothing flagged.</p>}
 
-            <p style={{ color: S.gray, fontSize: 11.5, lineHeight: 1.5, marginTop: 14, whiteSpace: 'pre-line' }}>
+            <E2EBackupCard showToast={showToast} S={S} />
+            {data.storage && (
+              <div style={{ marginTop: 14, padding: 12, borderRadius: 12, background: 'rgba(34,197,94,.08)', border: '1px solid rgba(34,197,94,.3)' }}>
+                <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 6 }}>🔒 How your content is really stored</div>
+                {['messages', 'posts', 'stories'].map((k) => data.storage[k] && (
+                  <p key={k} style={{ fontSize: 12, lineHeight: 1.5, margin: '4px 0', color: '#d7cfee' }}><strong style={{ textTransform: 'capitalize' }}>{k}:</strong> {data.storage[k].summary}</p>
+                ))}
+                {(data.storage.howItWorks || []).map((t, i) => <p key={'h' + i} style={{ fontSize: 11.5, lineHeight: 1.5, margin: '6px 0', color: S.gray }}>{t}</p>)}
+                <div style={{ fontWeight: 700, fontSize: 12, marginTop: 8 }}>Not covered yet</div>
+                {(data.storage.honestLimits || []).map((t, i) => <p key={'l' + i} style={{ fontSize: 11.5, lineHeight: 1.5, margin: '3px 0', color: S.gray }}>• {t}</p>)}
+              </div>
+            )}
+            <p style={{ color: S.gray, fontSize: 11.5, lineHeight: 1.5, marginTop: 14 }}>
               {(data.alsoGoodToKnow || []).map((t) => `• ${t}`).join('\n')}
             </p>
           </>

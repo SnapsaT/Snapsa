@@ -4,6 +4,7 @@
 // Start a call from anywhere with:  window.dispatchEvent(new CustomEvent('snapsa:startCall', { detail:{ userId, name, video } }))
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import SnapsaCallScreen from './SnapsaCalls';
+import { callSealOffer, callOpenOffer, endCallCrypto, protectSender, protectReceiver, preferVp8, callCryptoSupported } from './SnapsaCallCrypto';
 import ringbackUrl from './assets/ringback.mp3';
 import endcallUrl from './assets/endcall.mp3';
 
@@ -59,6 +60,9 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAva
   const tick = useRef(null);
   const ringback = useRef(null);
   const nativeRinging = useRef(false);
+  const secRef = useRef({ active: false });     // true once both phones agreed to encrypt this call's audio and video
+  const offerSec = useRef(null);                // the sealed call key that came with an incoming call
+  const [secure, setSecure] = useState(null);   // null = not decided yet, true = encrypted, false = NOT encrypted
 
   const post = useCallback(async (to, callId, type, extra = {}, callType = 'audio') => {
     try {
@@ -82,6 +86,8 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAva
     stopTimers();
     try { pcRef.current?.close(); } catch {}
     pcRef.current = null;
+    if (callRef.current) endCallCrypto(callRef.current.id);
+    secRef.current = { active: false }; offerSec.current = null; setSecure(null);
     try { localRef.current?.getTracks().forEach(t => t.stop()); } catch {}
     localRef.current = null; remoteStreamRef.current = null; setLocalStream(null); setRemoteStream(null);
     pendingIce.current = []; offerSdp.current = null;
@@ -118,13 +124,16 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAva
       const d = r.ok ? await r.json() : null;
       if (d?.iceServers?.length) iceServers = d.iceServers;
     } catch {}
-    const pc = new RTCPeerConnection({ iceServers });
+    const pc = new RTCPeerConnection({ iceServers, encodedInsertableStreams: true });
     pcRef.current = pc;
     localRef.current?.getTracks().forEach(t => pc.addTrack(t, localRef.current));
+    // hook the encryption step onto every sender now; it stays switched off until both phones agree
+    if (callCryptoSupported()) { pc.getSenders().forEach(snd => { if (snd.track) protectSender(snd, snd.track.kind, c.id, () => secRef.current.active); }); if (c.video) preferVp8(pc); }
     pc.onicecandidate = (e) => {
       if (e.candidate) post(c.peerId, c.id, 'ice', { candidate: e.candidate.toJSON ? e.candidate.toJSON() : e.candidate }, c.video ? 'video' : 'audio');
     };
     pc.ontrack = (e) => {
+      if (callCryptoSupported()) protectReceiver(e.receiver, e.track.kind, c.id, () => secRef.current.active);
       const stream = e.streams[0] || new MediaStream([e.track]);
       remoteStreamRef.current = stream; setRemoteStream(stream);
     };
@@ -180,9 +189,10 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAva
     if (!stream) { cleanup('Could not start the call'); return; }
     try {
       const pc = await makePc(c);
+      const sealed = await callSealOffer(c.peerId, c.id);      // the call key, locked inside your end-to-end chat
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      const r = await post(c.peerId, c.id, 'offer', { sdp: offer.sdp }, c.video ? 'video' : 'audio');
+      const r = await post(c.peerId, c.id, 'offer', { sdp: offer.sdp, ...(sealed ? { sec: sealed } : {}) }, c.video ? 'video' : 'audio');
       if (!r) { offlineAttempt(c); return; }
       if (r.delivered === false && !r.queued) { cleanup(`${c.peerName} is not available right now`); return; }
       ringTimer.current = setTimeout(() => {
@@ -203,9 +213,11 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAva
       await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp.current });
       for (const cand of pendingIce.current) { try { await pc.addIceCandidate(cand); } catch {} }
       pendingIce.current = [];
+      const agreed = offerSec.current ? await callOpenOffer(c.peerId, c.id, offerSec.current) : false;
+      secRef.current = { active: agreed }; setSecure(agreed);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      await post(c.peerId, c.id, 'answer', { sdp: answer.sdp }, c.video ? 'video' : 'audio');
+      await post(c.peerId, c.id, 'answer', { sdp: answer.sdp, ...(agreed ? { secAck: true } : {}) }, c.video ? 'video' : 'audio');
     } catch { cleanup('Could not connect'); }
   };
   const decline = async () => { const c = callRef.current; if (c) await post(c.peerId, c.id, 'decline', {}, c.video ? 'video' : 'audio'); cleanup('Call declined'); };
@@ -227,7 +239,7 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAva
       if (m.signal === 'offer') {
         if (c) { post(String(m.from), m.callId, 'busy', {}, m.callType); return; }
         const inc = { id: m.callId, peerId: String(m.from), peerName: m.fromName || 'Snapsa user', avatar: m.fromAvatar || '', video: m.callType === 'video', dir: 'in', status: 'incoming' };
-        callRef.current = inc; offerSdp.current = m.sdp; pendingIce.current = [];
+        callRef.current = inc; offerSdp.current = m.sdp; offerSec.current = m.sec || null; pendingIce.current = [];
         setCall({ ...inc, note: '' });
         // tell the caller this phone is ringing, so their screen changes from Calling to Ringing
         post(inc.peerId, inc.id, 'ringing', {}, m.callType);
@@ -245,6 +257,7 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAva
         setCall(cc => (cc && cc.dir === 'out' && cc.status === 'calling' ? { ...cc, status: 'ringing' } : cc));
       } else if (m.signal === 'answer' && pcRef.current) {
         try {
+          secRef.current = { active: !!m.secAck }; setSecure(!!m.secAck);     // encrypt only if the other phone accepted the call key
           await pcRef.current.setRemoteDescription({ type: 'answer', sdp: m.sdp });
           for (const cand of pendingIce.current) { try { await pcRef.current.addIceCandidate(cand); } catch {} }
           pendingIce.current = [];
@@ -269,11 +282,18 @@ export default function SnapsaCallHost({ snapFetch, playPing, showToast, selfAva
   const toggleCam = () => { const t = localRef.current?.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; setCamOff(!t.enabled); } };
 
   if (!call) return null;
-  return (
+  const pill = (call.status === 'active' || call.status === 'connecting') && secure !== null ? (
+    <div role="status" style={{ position:'fixed', top:'calc(env(safe-area-inset-top, 0px) + 10px)', left:'50%', transform:'translateX(-50%)', zIndex:100000, padding:'4px 12px', borderRadius:999, fontSize:11, fontWeight:800, whiteSpace:'nowrap', pointerEvents:'none',
+      background: secure ? '#16a34a' : '#f59e0b', color: secure ? '#fff' : '#111', boxShadow:'0 2px 10px rgba(0,0,0,.4)', animation: secure ? 'none' : 'snapsaE2EStrobe 1s infinite' }}>
+      {secure ? '🔒 Call is end-to-end encrypted' : '🔓 This call is NOT encrypted'}
+    </div>
+  ) : null;
+  return (<>
+    {pill}
     <SnapsaCallScreen call={call} secs={secs} muted={muted} camOff={camOff} speaker={speaker}
       localStream={localStream} remoteStream={remoteStream}
       selfAvatar={selfAvatar} mediaHref={mediaHref}
       onMute={toggleMute} onCamera={toggleCam} onSpeaker={() => { const on = !speaker; setSpeaker(on); nativeAudio('setSpeaker', { on }); }}
       onEnd={hangup} onAnswer={accept} onDecline={decline} />
-  );
+  </>);
 }
