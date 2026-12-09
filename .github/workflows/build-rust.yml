@@ -1,0 +1,48 @@
+# .github/workflows/build-rust.yml
+# Builds the Rust encryption module and saves the result inside your repo at SnapsaApp/src/ironclad_security/
+# Run it by hand: GitHub → Actions → "Build Rust encryption" → Run workflow.
+name: Build Rust encryption
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: SnapsaApp
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build
+        working-directory: SnapsaApp
+        run: wasm-pack build --target web --release --out-dir src/ironclad_security --out-name ironclad_security
+
+      - name: Make sure git keeps the result
+        run: rm -f SnapsaApp/src/ironclad_security/.gitignore
+
+      - name: Save the build in the repo
+        run: |
+          git config user.name "snapsa-build"
+          git config user.email "build@users.noreply.github.com"
+          git add -f SnapsaApp/src/ironclad_security
+          git commit -m "Build Rust encryption module" || echo "Nothing changed"
+          git push
+
+      - name: Also keep a downloadable copy
+        uses: actions/upload-artifact@v4
+        with:
+          name: ironclad_security
+          path: SnapsaApp/src/ironclad_security
