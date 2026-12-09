@@ -34,6 +34,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: 'gradle'
 
       - name: Install dependencies
         working-directory: SnapsaApp
@@ -153,20 +154,76 @@ jobs:
           }
           EOF
 
+      - name: Configure Gradle mirror init script for Maven Central rate limits
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/maven-central-mirror.gradle" <<'EOF'
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def centralUrls = [
+              "https://repo.maven.apache.org/maven2/",
+              "https://repo1.maven.org/maven2/"
+          ]
+
+          def rewriteRepos = { repos ->
+              repos.all { repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def currentUrl = repo.url.toString()
+                      if (centralUrls.any { currentUrl.startsWith(it) }) {
+                          repo.url = mirrorUrl
+                      }
+                  }
+              }
+          }
+
+          gradle.beforeProject { project ->
+              rewriteRepos(project.buildscript.repositories)
+              rewriteRepos(project.repositories)
+          }
+
+          gradle.settingsEvaluated { settings ->
+              rewriteRepos(settings.pluginManagement.repositories)
+              rewriteRepos(settings.dependencyResolutionManagement.repositories)
+          }
+          EOF
+
       - name: Build signed SNAPSA release APK
         working-directory: SnapsaApp/android
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon clean assembleRelease
 
-      - name: Verify release APK
+          MAX_ATTEMPTS=4
+          ATTEMPT=1
+          SLEEP_SECONDS=15
+
+          while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+            echo "Gradle build attempt $ATTEMPT of $MAX_ATTEMPTS..."
+            LOG_FILE="$RUNNER_TEMP/gradle-build-$ATTEMPT.log"
+
+            if ./gradlew --no-daemon clean assembleRelease 2>&1 | tee "$LOG_FILE"; then
+              break
+            fi
+
+            if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ] && grep -Eq "429|Too Many Requests" "$LOG_FILE"; then
+              echo "Detected HTTP 429 rate limit; waiting ${SLEEP_SECONDS}s before retry..."
+              sleep "$SLEEP_SECONDS"
+              SLEEP_SECONDS=$((SLEEP_SECONDS * 2))
+              ATTEMPT=$((ATTEMPT + 1))
+            else
+              exit 1
+            fi
+          done
+
+      - name: Verify and package SNAPSA.apk
         run: |
-          APK="SnapsaApp/android/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -s "$APK" ]; then
+          RAW_APK="SnapsaApp/android/app/build/outputs/apk/release/app-release.apk"
+          FINAL_APK="SnapsaApp/android/app/build/outputs/apk/release/SNAPSA.apk"
+          if [ ! -s "$RAW_APK" ]; then
             echo "Release APK was not created."
             exit 1
           fi
-          ls -lh "$APK"
+          cp "$RAW_APK" "$FINAL_APK"
+          ls -lh "$FINAL_APK"
 
       - name: Publish SNAPSA APK to GitHub Release
         uses: softprops/action-gh-release@v2
@@ -176,8 +233,8 @@ jobs:
           body: |
             Automated SNAPSA Android release (v1.0.${{ github.run_number }}).
 
-            This release contains the signed Android release APK.
-          files: SnapsaApp/android/app/build/outputs/apk/release/app-release.apk
+            This release contains the signed Android release APK (`SNAPSA.apk`).
+          files: SnapsaApp/android/app/build/outputs/apk/release/SNAPSA.apk
           fail_on_unmatched_files: true
           overwrite_files: true
           generate_release_notes: true
