@@ -141,9 +141,9 @@ async function persist(chatId) {
 // returns { hs } or null when a secure session can not be set up (and says why in `why`)
 async function ensureSession(peerId) {
   const chatId = chatIdOf(me, peerId);
-  if (moduleError) return { why: 'The encryption module did not start' };
+  if (moduleError) return { why: 'Encryption did not start: ' + String(moduleError).slice(0, 90) };
   if (restoreState === 'needed') return { why: 'Enter your recovery PIN to open your old encrypted messages' };
-  if (!engine || !identity) { await startPromise; if (!engine || !identity) return { why: restoreState === 'needed' ? 'Enter your recovery PIN to open your old encrypted messages' : restoreState === 'unknown' ? 'You are offline, so encryption could not start yet' : 'The encryption module did not start' }; }
+  if (!engine || !identity) { await startPromise; if (!engine || !identity) return { why: restoreState === 'needed' ? 'Enter your recovery PIN to open your old encrypted messages' : restoreState === 'unknown' ? 'You are offline, so encryption could not start yet' : 'Encryption did not start: ' + String(moduleError || 'unknown').slice(0, 90) }; }
   if (engine.has_session(chatId) && sessions.has(chatId)) { try { engine.renew_auth(chatId); } catch {} return sessions.get(chatId); }
   // saved session on this phone?
   const raw = await deps.vault.kvGet('secure', sessKey(chatId));

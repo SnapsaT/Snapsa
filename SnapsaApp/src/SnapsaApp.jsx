@@ -898,6 +898,8 @@ const makeWatermarkOverlay = async (username, opts = {}) => {
   } catch { return ''; }
 };
  
+const isActingOfficial = () => { try { return localStorage.getItem('snapsa_act_as') === 'official'; } catch { return false; } };
+const fmtWatch = (ms) => { const t = Math.max(0, Math.floor((ms || 0) / 1000)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
 const snapFetchNetwork = (path, opts = {}) => {
   
   opts = { cache: 'no-store', ...opts };
@@ -907,6 +909,7 @@ const snapFetchNetwork = (path, opts = {}) => {
     ...opts,
     headers: {
       ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      ...(isActingOfficial() ? { 'X-Snapsa-Act-As': 'official' } : {}),
       ...(opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...(opts.headers || {}),
     },
@@ -1039,7 +1042,7 @@ const TransferBars = ({ floating = false }) => {
 const SNAP_SLOW_MS = 6000;
 const snapFetch = (path, opts = {}) => {
   const method = String(opts.method || 'GET').toUpperCase();
-  if (method !== 'GET' || !apiCache.isCacheable(path)) return snapFetchNetwork(path, opts);
+  if (method !== 'GET' || isActingOfficial() || !apiCache.isCacheable(path)) return snapFetchNetwork(path, opts);
 
   const key = apiCache.keyFor(getSnapToken(), path);
   const fromCache = async () => {
@@ -1506,7 +1509,7 @@ const AuthorBadges = ({ wernTier, snapsaTier, snapsaVerified = false, size = 13,
           padding:'8px 12px', whiteSpace:'nowrap', boxShadow:'0 6px 20px rgba(0,0,0,.5)'
         }}>
           <p style={{ color:'white', fontSize:12, fontWeight:700, margin:0 }}>
-            {open==='wern' ? (WERN_TIER_LABELS[wernTier] || `WernTjat ${wernTier} Verified`) : open==='snapsaV' ? 'Snapsa Verified' : snapsaTierLabel(resolved)}
+            {open==='wern' ? (WERN_TIER_LABELS[wernTier] || `WernTjat ${wernTier} Verified`) : open==='snapsaV' ? 'Snapzap Pro' : snapsaTierLabel(resolved)}
           </p>
         </div>
       )}
@@ -3598,7 +3601,8 @@ const SnapInRecorder = ({ source, currentUser, showToast, onClose, onPosted }) =
     return () => { cancelled = true; streamRef.current?.getTracks().forEach(t=>t.stop()); clearInterval(timerRef.current); };
   }, []);
 
-  const MAX_SECONDS = 60;
+  const [MAX_SECONDS, setMaxSeconds] = useState(60);   // Snapzap Pro members can record up to 30 minutes
+  useEffect(() => { snapFetch('/snapsa/pro/info').then(r => r.ok ? r.json() : null).then(d => { if (d?.isPro) setMaxSeconds(1800); }).catch(() => {}); }, []);
 
   const startRecording = () => {
     if (!streamRef.current) return;
@@ -3875,24 +3879,30 @@ const scrollRef = useRef(null);
     } catch {}
   }, [currentUser?._id]);
 
+  // Counts real watching time second by second (only while a video is playing and the app is on screen) and tells the server every 15 s.
+  const watchPendingRef = useRef(0);
   useEffect(() => {
     if (!watchEarnEligible || currentUser?.isGuest || !isAnyVideoPlaying || watchClaimedToday) return;
-    const pingMs = 30000;
-    const ping = setInterval(() => {
-      snapFetch('/snapsa/watch-progress', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deltaMs: pingMs }),
-      }).then(r=>r.ok?r.json():null).then(d => {
-        if (!d) return;
-        setWatchProgressMs(d.watchedMs || 0);
-        if (d.justClaimed) {
-          setWatchClaimedToday(true);
-          showToast?.("🎉 You've earned today's watch reward!", 'success');
-        }
-      }).catch(()=>{});
-    }, pingMs);
-    return () => clearInterval(ping);
+    let last = Date.now();
+    const tick = setInterval(() => {
+      const now = Date.now(); const d = Math.min(2000, now - last); last = now;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      watchPendingRef.current += d;
+      setWatchProgressMs(p => Math.min(watchThresholdMs, p + d));
+    }, 1000);
+    const flush = () => {
+      const ms = Math.round(watchPendingRef.current);
+      if (ms < 1000) return;
+      watchPendingRef.current = 0;
+      snapFetch('/snapsa/watch-progress', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deltaMs: Math.min(ms, 45000) }) })
+        .then(r => r.ok ? r.json() : null).then(d => {
+          if (!d) { watchPendingRef.current += ms; return; }
+          setWatchProgressMs(d.watchedMs || 0);
+          if (d.justClaimed) { setWatchClaimedToday(true); showToast?.("🎉 You've earned today's watch reward!", 'success'); }
+        }).catch(() => { watchPendingRef.current += ms; });
+    };
+    const f = setInterval(flush, 15000);
+    return () => { clearInterval(tick); clearInterval(f); flush(); };
   }, [watchEarnEligible, currentUser?.isGuest, isAnyVideoPlaying, watchClaimedToday]);
 
   const feedSeedRef = useRef(Math.random());
@@ -4272,16 +4282,15 @@ return (
         {watchEarnEligible && !currentUser?.isGuest && (
           <div role="button" aria-label="Daily watch reward progress"
             onClick={() => {
-              const mins = Math.floor(watchProgressMs / 60000);
-              const hrs = Math.round(watchThresholdMs / 3600000);
               showToast?.(watchClaimedToday
                 ? "You've earned today's watch reward 🎉"
-                : `You have watched ${mins} min of ${hrs} hrs today. Watch ${hrs} hrs a day and you earn R0.05 (0.01 SC).`, 'info');
+                : `You have watched ${fmtWatch(watchProgressMs)} of ${fmtWatch(watchThresholdMs)} today. Watch the full time in a day and you earn the daily reward.`, 'info');
             }}
             style={{ marginTop:4, padding:'5px 0', width:150, cursor:'pointer' }}>
             <div style={{ height:5, borderRadius:999, background:'rgba(255,255,255,0.14)', overflow:'hidden' }}>
               <div style={{ height:'100%', width: watchClaimedToday ? '100%' : `${Math.min(100, (watchProgressMs/watchThresholdMs)*100)}%`, background:`linear-gradient(90deg, ${S.pink}, #ff7aa8)`, borderRadius:999, transition:'width .4s' }}/>
             </div>
+            <p style={{ color:S.gray, fontSize:10.5, margin:'3px 0 0', fontVariantNumeric:'tabular-nums' }}>{watchClaimedToday ? 'Reward earned today 🎉' : `${fmtWatch(watchProgressMs)} / ${fmtWatch(watchThresholdMs)} watched today`}</p>
           </div>
         )}
 
@@ -5314,7 +5323,7 @@ const DiscoverScreen = ({ showToast, onViewProfile }) => {
   return (
     <div style={{ flex:1, overflowY:'auto', background:'transparent', position:'relative', zIndex:1 }}>
       <div style={{ display:'flex', gap:8, padding:'14px 16px 0' }}>
-        {[['discover','Discover'],['Snapsa Marketplace','Snapsa Marketplace']].map(([id,label]) => (
+        {[['discover','Discover'],['Snapsa Marketplace','Marketplace'],['Buy Product','Buy Product']].map(([id,label]) => (
           <button key={id} onClick={()=>setView(id)}
             style={{ flex:1, padding:'9px', borderRadius:10, border:`1px solid ${view===id?S.pink:S.border}`, background:view===id?S.pink:'transparent', color:'white', fontSize:13, fontWeight:700, cursor:'pointer' }}>
             {label}
@@ -5322,7 +5331,9 @@ const DiscoverScreen = ({ showToast, onViewProfile }) => {
         ))}
       </div>
 
-      {view === 'Snapsa Marketplace' ? (
+      {view === 'Buy Product' ? (
+        <BuyProductsGrid mediaHref={mediaHref} onOpen={(p)=>{ setOpenProductId(p._id); setOpenStore(p.sellerId); }}/>
+      ) : view === 'Snapsa Marketplace' ? (
         <div style={{ padding:'14px 16px 16px' }}>
           <div style={{ display:'flex', alignItems:'center', gap:10, background:S.card, borderRadius:12, padding:'11px 14px', border:`1px solid ${S.border}`, marginBottom:14 }}>
             <Search size={17} style={{ color:S.gray }}/>
@@ -9056,7 +9067,7 @@ const AboutSnapsaScreen = ({ onClose, onOpenTerms }) => {
           <li style={{ marginBottom:5 }}>Offline videos, so you can keep watching without a connection</li>
           <li style={{ marginBottom:5 }}>Snapsa Wallet: a card and account for approved users, with PIN or device-biometric protection</li>
           <li style={{ marginBottom:5 }}>Gifts, shops and tools that let creators grow an audience and earn</li>
-          <li style={{ marginBottom:5 }}>Snapsa Verified for professionals and well-known public figures</li>
+          <li style={{ marginBottom:5 }}>Snapzap Pro for professionals and well-known public figures</li>
         </ul>
         <p style={{ marginBottom:6, color:'white', fontWeight:700 }}>Privacy and identity</p>
         <p style={{ marginBottom:12 }}>Snapsa uses zero-knowledge proofs (ZKPs) to create your digital identity, so your account does not have to be tied to your personal phone number or email. Some details, such as usernames, are not encrypted so the app stays easy to use and people can be found.</p>
@@ -12062,6 +12073,7 @@ if (showVisitors) return <SnapVisitorsScreen onClose={() => setShowVisitors(fals
               style={{ width:'100%', display:'flex', alignItems:'center', justifyContent:'center', gap:8, padding:'13px 0', borderRadius:12, border:`1px solid ${S.border}`, background:S.card, color:'white', fontWeight:700, fontSize:13.5, cursor:'pointer', marginTop:10 }}>
               <Globe size={16}/> Visitors
             </button>
+            <ActAsOfficialCard showToast={showToast}/>
             <button onClick={()=>setShowVerified(true)}
               style={{ width:'100%', display:'flex', alignItems:'center', justifyContent:'center', gap:8, padding:'13px 0', borderRadius:12, border:`1px solid ${S.border}`, background:S.card, color:'white', fontWeight:700, fontSize:13.5, cursor:'pointer', marginTop:10 }}>
               <SnapsaVerifiedBadge size={16}/> Verified users{stats.pendingVerifications ? ` (${stats.pendingVerifications} pending)` : ''}
@@ -12147,7 +12159,7 @@ const GetVerifiedScreen = ({ onClose, showToast }) => {
     .then(d => { if (d) setInfo(d); }).catch(() => {});
   useEffect(() => { load(); }, []);
 
-  const price = info?.pricePerMonthUsd || 30;
+  const price = info?.pricePerMonthUsd || 100;
   const request = async () => {
     setBusy(true);
     try {
@@ -12165,13 +12177,20 @@ const GetVerifiedScreen = ({ onClose, showToast }) => {
     <div style={{ display:'flex', flexDirection:'column', height:'100%', background:'transparent', position:'relative', zIndex:1 }}>
       <div style={{ display:'flex', alignItems:'center', gap:12, padding:'12px 16px', borderBottom:`1px solid ${S.border}` }}>
         <button onClick={onClose} style={{ background:'none', border:'none', cursor:'pointer' }}><ArrowLeft size={20} style={{ color:'white' }}/></button>
-        <h2 style={{ color:'white', fontWeight:700 }}>Get Verified</h2>
+        <h2 style={{ color:'white', fontWeight:700 }}>Get Snapzap Pro</h2>
       </div>
       <div style={{ flex:1, overflowY:'auto', padding:16 }}>
         <div style={{ textAlign:'center', padding:'8px 0 18px' }}>
           <div style={{ display:'inline-flex', transform:'scale(2.2)', margin:'14px 0 18px' }}><SnapsaVerifiedBadge size={20}/></div>
-          <p style={{ color:'white', fontWeight:800, fontSize:20 }}>Snapsa Verified</p>
+          <p style={{ color:'white', fontWeight:800, fontSize:20 }}>Snapzap Pro</p>
           <p style={{ color:S.gray, fontSize:13, marginTop:4 }}>Official recognition for professionals and public figures</p>
+        </div>
+
+        <div style={card}>
+          <p style={{ color:'white', fontWeight:700, fontSize:14, marginBottom:8 }}>Snapzap Pro perks</p>
+          {['Post videos up to 30 minutes long', 'Scheduled messages', 'See messages the other person deleted, ghosted or edited', '50% back when you convert gifts to coins (everyone else gets 25%)', 'The pink Snapzap Pro badge next to your name'].map(t => (
+            <p key={t} style={{ color:'#ddd', fontSize:13, margin:'6px 0', lineHeight:1.45 }}>⭐ {t}</p>
+          ))}
         </div>
 
         <div style={card}>
@@ -12376,7 +12395,7 @@ const PrivacySettings = ({ onClose, showToast }) => {
             </button>
             <button onClick={()=>setShowVerify(true)} style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 0', borderBottom:`1px solid ${S.border}`, background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
               <SnapsaVerifiedBadge size={18}/>
-              <span style={{ color:'white', fontSize:14, fontWeight:600, flex:1 }}>Get Verified</span>
+              <span style={{ color:'white', fontSize:14, fontWeight:600, flex:1 }}>Get Snapzap Pro</span>
               <ChevronRight size={16} style={{ color:S.gray }}/>
             </button>
                         <button onClick={()=>setShowBlocked(true)} style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'14px 0', borderBottom:`1px solid ${S.border}`, background:'none', border:'none', cursor:'pointer', textAlign:'left' }}>
@@ -14338,6 +14357,7 @@ const SnapsaMyVideoTile = ({ v, currentUser, snapsaUsername, snapsaTier, display
   const [allowDownload, setAllowDownload] = useState(v.allowDownload !== false);
   const [busy, setBusy] = useState(false);
   const [tileMenu, setTileMenu] = useState(false);
+  const [promoOpen, setPromoOpen] = useState(false);
   const vid = v.id || v._id;
 
   const toggleDownload = async (e) => {
@@ -14442,12 +14462,14 @@ const SnapsaMyVideoTile = ({ v, currentUser, snapsaUsername, snapsaTier, display
             {[
               [visibility==='private' ? <Lock size={19} style={{ color:S.yellow }}/> : <Globe size={19} style={{ color:'white' }}/>, visibility==='private' ? 'Private — only you. Tap to make public' : 'Public — tap to make private', (e) => { setTileMenu(false); togglePrivacy(e); }],
               [<Download size={19} style={{ color: allowDownload ? 'white' : '#ef4444' }}/>, allowDownload ? 'Downloads on — tap to turn off' : 'Downloads off — tap to turn on', (e) => { setTileMenu(false); toggleDownload(e); }],
+              [<span style={{ fontSize:19, width:19, textAlign:'center' }}>🚀</span>, 'Promote video', (e) => { setTileMenu(false); setPromoOpen(true); }],
               [<Trash2 size={19} style={{ color:'#ef4444' }}/>, 'Delete video', (e) => { setTileMenu(false); handleDelete(e); }],
             ].map(([ic, label, fn], i) => (
-              <button key={i} onClick={fn} style={{ width:'100%', display:'flex', alignItems:'center', gap:14, padding:'13px 6px', background:'none', border:'none', borderTop: i ? `1px solid ${S.border}` : 'none', color: i===2 ? '#ef4444' : 'white', fontSize:15, fontWeight:700, textAlign:'left', cursor:'pointer' }}>{ic}<span>{label}</span></button>
+              <button key={i} onClick={fn} style={{ width:'100%', display:'flex', alignItems:'center', gap:14, padding:'13px 6px', background:'none', border:'none', borderTop: i ? `1px solid ${S.border}` : 'none', color: i===3 ? '#ef4444' : 'white', fontSize:15, fontWeight:700, textAlign:'left', cursor:'pointer' }}>{ic}<span>{label}</span></button>
             ))}
           </div>
         </div>, document.body)}
+      {promoOpen && <PromoteVideoSheet videoId={vid} showToast={showToast} onClose={() => setPromoOpen(false)}/>}
       {visibility === 'private' && (
         <div style={{ position:'absolute', top:4, left:4, background:'rgba(0,0,0,0.55)', borderRadius:6, padding:'2px 6px', display:'flex', alignItems:'center', gap:3 }}>
           <Lock size={9} style={{ color:S.yellow }}/>
@@ -14520,6 +14542,149 @@ const PRODUCT_CATEGORIES = [
   { id: 'services',    label: 'Services' },
   { id: 'other',       label: 'Other' },
 ];
+
+
+// ─── Sell Product / Buy Product / Promote / Snapsa Technologies switch ───
+const MyShopTab = ({ currentUser, showToast }) => {
+  const [k, setK] = useState(0);
+  return (
+    <div>
+      <SellProductBar showToast={showToast} onSaved={() => setK(n => n + 1)}/>
+      <div style={{ height: 560, margin: '0 -16px' }}>
+        <StoreScreen key={k} sellerId={currentUser?._id || currentUser?.id} isOwner={!!currentUser && currentUser.isGuest !== true} inline currentUser={currentUser} showToast={showToast}/>
+      </div>
+    </div>
+  );
+};
+
+const SellProductBar = ({ showToast, onSaved }) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} style={{ width:'100%', margin:'4px 0 12px', padding:'14px 0', borderRadius:14, border:'none', background:`linear-gradient(135deg,${S.pink},#8b2cf5)`, color:'white', fontWeight:800, fontSize:15, display:'flex', alignItems:'center', justifyContent:'center', gap:8, cursor:'pointer' }}>
+        <ShoppingBag size={17}/> Sell Product
+      </button>
+      <AnimatePresence>
+        {open && <ProductFormModal product={null} showToast={showToast} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); showToast?.('✅ Your product is now for sale in the Snapsa Marketplace', 'success'); onSaved?.(); }}/>}
+      </AnimatePresence>
+    </>
+  );
+};
+
+const BuyProductsGrid = ({ mediaHref, onOpen }) => {
+  const [items, setItems] = useState(null);
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState('');
+  useEffect(() => {
+    let off = false;
+    setItems(null);
+    const t = setTimeout(() => {
+      snapFetch(`/snapsa/marketplace/products?limit=50${cat ? `&category=${encodeURIComponent(cat)}` : ''}${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ''}`)
+        .then(r => r.ok ? r.json() : null).then(d => { if (!off) setItems(d?.products || []); }).catch(() => { if (!off) setItems([]); });
+    }, q ? 300 : 0);
+    return () => { off = true; clearTimeout(t); };
+  }, [q, cat]);
+  return (
+    <div style={{ padding:'14px 16px 16px' }}>
+      <div style={{ display:'flex', alignItems:'center', gap:10, background:S.card, borderRadius:12, padding:'11px 14px', border:`1px solid ${S.border}`, marginBottom:10 }}>
+        <Search size={17} style={{ color:S.gray }}/>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search products for sale…" style={{ flex:1, background:'transparent', border:'none', outline:'none', color:'white', fontSize:14 }}/>
+      </div>
+      <div style={{ display:'flex', gap:8, overflowX:'auto', scrollbarWidth:'none', marginBottom:12 }}>
+        {[{ id:'', label:'All' }, ...PRODUCT_CATEGORIES].map(c => (
+          <button key={c.id} onClick={() => setCat(c.id)} style={{ flexShrink:0, padding:'7px 13px', borderRadius:999, border:`1px solid ${cat===c.id ? S.pink : S.border}`, background: cat===c.id ? S.pink : 'transparent', color:'white', fontSize:12.5, fontWeight:700, cursor:'pointer' }}>{c.label}</button>
+        ))}
+      </div>
+      {items === null && <p style={{ color:S.gray, textAlign:'center', padding:24, fontSize:13 }}>Loading products…</p>}
+      {items && items.length === 0 && (
+        <div style={{ textAlign:'center', padding:'40px 0' }}>
+          <ShoppingBag size={36} style={{ color:'rgba(255,255,255,0.12)', display:'block', margin:'0 auto 10px' }}/>
+          <p style={{ color:S.gray, fontSize:13 }}>No products for sale yet</p>
+        </div>
+      )}
+      <div style={{ display:'grid', gridTemplateColumns:'repeat(2,1fr)', gap:12 }}>
+        {(items || []).map(p => (
+          <button key={p._id} onClick={() => onOpen(p)} style={{ textAlign:'left', borderRadius:14, overflow:'hidden', background:S.card, border:`1px solid ${S.border}`, cursor:'pointer', padding:0 }}>
+            <div style={{ aspectRatio:'1', background:'#111' }}>
+              {p.images?.[0]?.url ? <img src={mediaHref(p.images[0].url)} alt="" loading="lazy" style={{ width:'100%', height:'100%', objectFit:'cover' }}/> : <div style={{ width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center' }}><ShoppingBag size={26} style={{ color:'rgba(255,255,255,0.15)' }}/></div>}
+            </div>
+            <div style={{ padding:'8px 10px 10px' }}>
+              <p style={{ color:'white', fontSize:12.5, fontWeight:700, margin:0, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{p.title}</p>
+              <p style={{ color:S.pink, fontSize:12.5, fontWeight:800, margin:'3px 0 0' }}>{p.price} coins</p>
+              {p.location?.text && <p style={{ color:S.gray, fontSize:10.5, margin:'3px 0 0', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>📍 {p.location.text}</p>}
+              <p style={{ color:S.gray, fontSize:10.5, margin:'2px 0 0', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>🏪 {p.shop?.name || (p.shop?.username ? `@${p.shop.username}` : 'Shop')}</p>
+            </div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const PromoteVideoSheet = ({ videoId, onClose, showToast }) => {
+  const [price, setPrice] = useState(null);
+  const [coins, setCoins] = useState(1);
+  const [days, setDays] = useState(7);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { snapFetch('/snapsa/promos/price').then(r => r.ok ? r.json() : null).then(d => d && setPrice(d)).catch(() => {}); }, []);
+  const likes = (price?.likesPerCoin || 12000) * coins;
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await snapFetch(`/snapsa/videos/${videoId}/promote`, { method:'POST', body: JSON.stringify({ coins, days }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) showToast?.(d.error || 'Could not promote this video', 'error');
+      else { showToast?.('🚀 Your video is now promoted', 'success'); onClose(); return; }
+    } catch { showToast?.('You need to be online to promote a video', 'error'); }
+    setBusy(false);
+  };
+  const chip = (on) => ({ padding:'9px 15px', borderRadius:999, border:`1px solid ${on ? S.pink : S.border}`, background: on ? S.pink : 'rgba(255,255,255,.06)', color:'white', fontWeight:700, fontSize:13, cursor:'pointer' });
+  return createPortal(
+    <div onClick={onClose} style={{ position:'fixed', inset:0, zIndex:700, background:'rgba(0,0,0,.65)', display:'flex', alignItems:'flex-end' }}>
+      <div onClick={e => e.stopPropagation()} style={{ width:'100%', background:'#12061f', borderTop:`1px solid ${S.border}`, borderRadius:'22px 22px 0 0', padding:'18px 16px calc(18px + env(safe-area-inset-bottom,0px))' }}>
+        <h3 style={{ margin:'0 0 4px', color:'white', fontSize:18 }}>🚀 Promote this video</h3>
+        <p style={{ color:S.gray, fontSize:12.5, margin:'0 0 14px' }}>Your video is shown at the top of other people's feeds. Price: ${price?.usdPer1000Likes ?? 0.05} for every 1,000 likes it gets.</p>
+        <p style={{ color:S.gray, fontSize:11, fontWeight:800, letterSpacing:1, margin:'0 0 8px' }}>BUDGET (COINS)</p>
+        <div style={{ display:'flex', gap:8, flexWrap:'wrap', marginBottom:14 }}>{[1, 2, 5, 10, 25].map(c => <button key={c} onClick={() => setCoins(c)} style={chip(coins === c)}>{c}</button>)}</div>
+        <p style={{ color:S.gray, fontSize:11, fontWeight:800, letterSpacing:1, margin:'0 0 8px' }}>FOR HOW MANY DAYS</p>
+        <div style={{ display:'flex', gap:8, flexWrap:'wrap', marginBottom:14 }}>{[3, 7, 14, 30].map(d => <button key={d} onClick={() => setDays(d)} style={chip(days === d)}>{d}</button>)}</div>
+        <p style={{ color:'white', fontSize:13.5, margin:'0 0 14px' }}>It stays promoted until it gets <b>{likes.toLocaleString()} likes</b> or {days} days pass, whichever is first. You pay {coins} coin{coins > 1 ? 's' : ''} now.</p>
+        <button onClick={go} disabled={busy} style={{ width:'100%', padding:'15px 0', borderRadius:14, border:'none', background:`linear-gradient(135deg,${S.pink},#8b2cf5)`, color:'white', fontWeight:800, fontSize:16, opacity: busy ? .6 : 1, cursor:'pointer' }}>{busy ? 'Please wait…' : `Promote for ${coins} coin${coins > 1 ? 's' : ''}`}</button>
+      </div>
+    </div>, document.body);
+};
+
+const ActAsOfficialCard = ({ showToast }) => {
+  const [busy, setBusy] = useState(false);
+  const on = isActingOfficial();
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      if (!on) {
+        const r = await snapFetch('/snapsa/founder/official/ensure', { method:'POST', body:'{}' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { showToast?.(d.error || 'Could not open Snapsa Technologies', 'error'); setBusy(false); return; }
+        localStorage.setItem('snapsa_act_as', 'official');
+      } else localStorage.removeItem('snapsa_act_as');
+    } catch { showToast?.('Could not switch right now', 'error'); setBusy(false); return; }
+    window.location.reload();
+  };
+  return (
+    <button onClick={toggle} disabled={busy} style={{ width:'100%', display:'flex', alignItems:'center', justifyContent:'center', gap:8, padding:'13px 0', borderRadius:12, border:`1px solid ${S.pink}`, background:'rgba(255,45,149,.12)', color:'white', fontWeight:700, fontSize:14, cursor:'pointer', opacity: busy ? .6 : 1 }}>
+      {on ? '↩ Switch back to my own account' : '🏢 Switch to Snapsa Technologies'}
+    </button>
+  );
+};
+
+const ActAsBanner = () => {
+  if (!isActingOfficial()) return null;
+  return (
+    <button onClick={() => { try { localStorage.removeItem('snapsa_act_as'); } catch {} window.location.reload(); }}
+      style={{ position:'fixed', left:'50%', transform:'translateX(-50%)', bottom:'calc(env(safe-area-inset-bottom,0px) + 86px)', zIndex:9998, padding:'7px 14px', borderRadius:999, border:`1px solid ${S.pink}`, background:'rgba(18,6,31,.92)', color:'white', fontSize:12, fontWeight:800, cursor:'pointer' }}>
+      🏢 You are Snapsa Technologies · tap to switch back
+    </button>
+  );
+};
 
 const ProductFormModal = ({ product, onClose, onSaved, showToast }) => {
   const isEdit = !!product?._id;
@@ -15583,17 +15748,7 @@ const OwnProfileScreen = ({
        {tab === 'store' && <LiveGiftsSection showToast={showToast} currentUser={currentUser} api={api} useAuth={useAuth}/>}
 
         {/* ── My Shop — the personal marketplace (Store users create/sell from) ── */}
-        {tab === 'myshop' && (
-          <div style={{ height: 560, margin: '0 -16px' }}>
-            <StoreScreen
-              sellerId={currentUser?._id || currentUser?.id}
-              isOwner={!!currentUser && currentUser.isGuest !== true}
-              inline
-              currentUser={currentUser}
-              showToast={showToast}
-            />
-          </div>
-        )}
+        {tab === 'myshop' && <MyShopTab currentUser={currentUser} showToast={showToast}/>}
 
         {tab === 'gift catalogue' && <GiftCatalogueTabContent showToast={showToast}/>}
 
@@ -18983,6 +19138,7 @@ useEffect(() => {
 {showStories && <StoriesScreen onClose={()=>setShowStories(false)} snapFetch={snapFetch} mediaHref={mediaHref} showToast={showToast} currentUser={currentUser} ownAvatar={snapsaAvatar} StoryViewer={StoryViewer} renderBadge={(g)=><AuthorBadges snapsaTier={g.authorSnapsaTier} size={13} crew={g.crew}/>} />}
 {showPosts && <PostsScreen onClose={()=>setShowPosts(false)} snapFetch={snapFetch} mediaHref={mediaHref} showToast={showToast} currentUser={currentUser} ownName={snapsaName||snapsaUsername} ownAvatar={snapsaAvatar} ownBadges={<AuthorBadges wernTier={currentUser?.tier} snapsaTier={snapsaTier} size={16}/>} renderBadges={(p)=><AuthorBadges wernTier={p.authorTier} snapsaTier={p.authorSnapsaTier} size={14}/>} />}
 <E2ERecoveryPrompt showToast={showToast}/>
+<ActAsBanner/>
 <SnapsaCallHost snapFetch={snapFetch} playPing={playSnapsaPing} showToast={showToast} selfAvatar={snapsaAvatar} mediaHref={mediaHref}/>
       <BottomNav activeTab={activeTab} onTabChange={handleTabChange} onCreatePress={()=>setShowCreate(true)}
         unreadNotifCount={unreadNotifCount} unreadMsgCount={unreadMsgCount} offlineMode={offlineMode}/>

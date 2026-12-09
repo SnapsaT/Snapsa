@@ -1,7 +1,7 @@
 // src/PostsScreen.jsx — opened by the "posts" button on the feed: read other people's posts and write your own.
 // Composer = the WernPost composer: modes, Media/Camera/Annotate, Tag, Place, Feel, Mood, Song, Poll, Q&A and timed Burn.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, ArrowLeft, Heart, MessageCircle, Share2, Image as ImageIcon, Camera, Smile, Send, X, MoreVertical, Trash2, MapPin, Users, Flame, BarChart3, HelpCircle, Music, Type, Zap } from 'lucide-react';
+import { Download, ArrowLeft, Heart, MessageCircle, BarChart3, Share2, Image as ImageIcon, Camera, Smile, Send, X, MoreVertical, Trash2, MapPin, Users, Flame, HelpCircle, Music, Type, Zap } from 'lucide-react';
 import { timeAgo } from './StoryShared';
 import { renderPostCard } from './postCardImage';
 import { saveBlobToDevice } from './native/saveMedia';
@@ -40,6 +40,22 @@ function PostCard({ p, mediaHref, renderBadges, onOpenMedia, snapFetch, showToas
     } catch { showToast?.('Could not save the post card. Try again.', 'error'); }
     setSavingCard(false);
   };
+  // Save the post's photo or video to the phone
+  const saveMedia = async () => {
+    if (savingCard) return;
+    if (p.burned) { showToast?.('This post cannot be saved', 'info'); return; }
+    if (!p.mediaUrl) { showToast?.('This post has no photo or video', 'info'); return; }
+    setSavingCard(true); showToast?.('Saving…', 'info');
+    try {
+      const res = await fetch(mediaHref(p.mediaUrl));
+      if (!res.ok) throw new Error('fetch');
+      const blob = await res.blob();
+      const isVid = p.mediaType === 'video' || (blob.type || '').startsWith('video/');
+      const r = await saveBlobToDevice(blob, `snapsa_${isVid ? 'video' : 'photo'}_${Date.now()}.${isVid ? 'mp4' : 'jpg'}`);
+      if (!r?.cancelled) showToast?.(`✅ ${isVid ? 'Video' : 'Photo'} saved${r?.where ? ' to ' + r.where : ''}`, 'success');
+    } catch { showToast?.('Could not save it. Check your connection and try again.', 'error'); }
+    setSavingCard(false);
+  };
   const vibeLabel = (VIBES.find(v => v[0] === p.vibe) || VIBES[0])[1];
   const icon = { background: 'none', border: 'none', color: C.gray, display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, cursor: 'pointer', padding: 0 };
   return (
@@ -63,6 +79,7 @@ function PostCard({ p, mediaHref, renderBadges, onOpenMedia, snapFetch, showToas
             <div style={{ position: 'absolute', right: 0, top: 30, zIndex: 21, minWidth: 190, background: '#1b0d33', border: `1px solid ${C.border}`, borderRadius: 12, overflow: 'hidden', boxShadow: '0 8px 24px rgba(0,0,0,.5)' }}>
               <button onClick={() => { setMenu(false); onShare(p); }} style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%', padding: '12px 14px', background: 'none', border: 'none', color: 'white', fontWeight: 700, textAlign: 'left' }}><Share2 size={16} /> Share</button>
               <button onClick={() => { setMenu(false); saveCard(); }} style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%', padding: '12px 14px', background: 'none', border: 'none', borderTop: `1px solid ${C.border}`, color: 'white', fontWeight: 700, textAlign: 'left' }}><Download size={16} /> Save post card</button>
+              {p.mediaUrl && !p.burned && <button onClick={() => { setMenu(false); saveMedia(); }} style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%', padding: '12px 14px', background: 'none', border: 'none', borderTop: `1px solid ${C.border}`, color: 'white', fontWeight: 700, textAlign: 'left' }}><Download size={16} /> Save {p.mediaType === 'video' ? 'video' : 'photo'}</button>}
               {p.own && <button onClick={() => { setMenu(false); onDelete(p); }} style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%', padding: '12px 14px', background: 'none', border: 'none', borderTop: `1px solid ${C.border}`, color: '#f87171', fontWeight: 700, textAlign: 'left' }}><Trash2 size={16} /> Delete post</button>}
             </div>
           </>}
