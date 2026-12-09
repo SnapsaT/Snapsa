@@ -187,6 +187,7 @@ async function getPrivateAccountIds() {
 }
 // Private accounts this viewer is NOT approved to see (never includes themselves).
 async function hiddenPrivateAuthorIds(viewerId) {
+  if (viewerId && _officialId && String(viewerId) === String(_officialId)) return [];   // Snapsa Technologies can see everything
   const priv = await getPrivateAccountIds();
   if (!priv.length) return [];
   if (!viewerId || !mongoose.Types.ObjectId.isValid(viewerId)) return priv;
@@ -606,6 +607,7 @@ snapsaLiveSchema.index({ isLive: 1, viewers: -1 });
 snapsaLiveSchema.index({ hostId: 1, isLive: 1 });
 
 const snapsaProfileSchema = new mongoose.Schema({
+  location: { type: String, default: '', maxlength: 120 },   // shown instead of 'workplace' on the Snapsa Technologies profile
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
   username: { type: String, required: true, unique: true, lowercase: true, trim: true },
   bio: { type: String, default: '', maxlength: 150 },
@@ -1801,6 +1803,11 @@ async function snapAuth(req, res, next) {
 
     req.userId = uid;
     req.jwtPayload = payload;
+    // Founder "post as Snapsa Technologies": the app sends X-Snapsa-Act-As: official and every route then runs as the official account.
+    if (req.headers['x-snapsa-act-as'] === 'official') {
+      const offId = await getOfficialId();
+      if (offId && String(offId) !== String(uid) && await isRealFounder(uid)) { req.realUserId = String(uid); req.userId = String(offId); req.actingAsOfficial = true; }
+    }
     const restriction = await getAccountRestriction(uid);
     if (restriction) return res.status(403).json(restriction);
     ensureProfileCountry(uid, req);
@@ -3836,6 +3843,15 @@ app.post('/snapsa/videos/upload', snapAuthRequired, uploadLimiter, upload.single
 
     
         fs.writeFileSync(tempVideoPath, req.file.buffer);
+    {   // Snapzap Pro members can post videos up to 30 minutes; everyone else up to FREE_MAX_VIDEO_SEC
+      const isPro = (await getSnapsaVerifiedIds()).has(String(req.userId));
+      const maxS = isPro ? PRO_MAX_VIDEO_SEC : FREE_MAX_VIDEO_SEC;
+      const dur = await probeDurationSec(tempVideoPath);
+      if (dur && dur > maxS + 1) {
+        try { fs.unlinkSync(tempVideoPath); } catch {}
+        return res.status(400).json({ error: isPro ? `Videos can be up to ${Math.round(maxS / 60)} minutes long.` : `Videos can be up to ${Math.round(maxS / 60)} minutes long. Snapzap Pro members can post up to ${Math.round(PRO_MAX_VIDEO_SEC / 60)} minutes.`, code: isPro ? 'TOO_LONG' : 'NEEDS_PRO' });
+      }
+    }
 
     // Watermark picture drawn by the app (logo + 👤 username) — see watermarkWithOverlay.
     try {
@@ -4198,7 +4214,19 @@ app.get('/snapsa/videos/feed', snapAuth, async (req, res) => {
       }
     );
 
-    const videos = await SnapsaVideo.aggregate(pipeline).allowDiskUse(true);
+    let videos = await SnapsaVideo.aggregate(pipeline).allowDiskUse(true);
+    if (skip === 0 && req.query.noPromo !== '1') {   // promoted videos go to the top of the first page
+      try {
+        const pids = await activePromoVideoIds(2, videos.map(v => String(v.id)));
+        if (pids.length) {
+          const pp = pipeline.map(st => st.$skip !== undefined ? { $skip: 0 } : st.$limit !== undefined ? { $limit: pids.length } : st);
+          pp[0] = { $match: { ...pipeline[0].$match, _id: { $in: pids } } };
+          const promoted = await SnapsaVideo.aggregate(pp).allowDiskUse(true);
+          promoted.forEach(v => { v.promoted = true; });
+          videos = [...promoted, ...videos.filter(v => !pids.some(i => String(i) === String(v.id)))];
+        }
+      } catch (e) { console.warn('[promo feed]', e.message); }
+    }
     await enrichVideoCounts(videos, req.userId);
     for (const v of videos) {
       v.topGifters = topGiftersOf(v.gifters);
@@ -4656,17 +4684,18 @@ app.post('/snapsa/gifts/convert-to-coins', snapAuth, async (req, res) => {
       );
     }
 
-    const coinsBack = Math.floor(priceInfo.coins * qty * GIFT_TO_COIN_REFUND_RATE);
+    const refundRate = (await getSnapsaVerifiedIds()).has(String(req.userId)) ? 0.5 : GIFT_TO_COIN_REFUND_RATE;   // Snapzap Pro gets 50% back
+    const coinsBack = Math.floor(priceInfo.coins * qty * refundRate);
     await awardCoins(req.userId, coinsBack, { session });
     await logCoinTransaction({
       userId: req.userId, type: 'credit', amount: coinsBack,
       description: `Converted ${qty} × ${giftName || giftId} back to coins`,
-      metadata: { giftId, giftName, qty, refundRate: GIFT_TO_COIN_REFUND_RATE },
+      metadata: { giftId, giftName, qty, refundRate },
     }, { session });
 
         await session.commitTransaction();
     treasuryMove(-coinsBack, { kind: 'gift_refund', userId: req.userId, note: `${qty} x ${giftName || giftId}` });
-    const convertResult = { success: true, coinsBack, remainingOwned: totalOwned - qty, refundRate: GIFT_TO_COIN_REFUND_RATE };     await idemDone(req, convertResult);     res.json(convertResult);
+    const convertResult = { success: true, coinsBack, remainingOwned: totalOwned - qty, refundRate };     await idemDone(req, convertResult);     res.json(convertResult);
   } catch (error) {
     if (session?.inTransaction()) await session.abortTransaction();
     console.error('[gift-convert]', error);     await idemRelease(req);
@@ -4957,7 +4986,7 @@ app.get('/snapsa/stories/feed', snapAuthRequired, async (req, res) => {
     const myFollowing = req.userId ? (await Follower.find({ followerId: req.userId }).select('followingId').lean()).map(f => String(f.followingId)) : [];
     const stories = await SnapsaStory.find({
       expiresAt: { $gt: new Date() }, authorId: { $nin: [...restrictedIds, ...(await hiddenPrivateAuthorIds(req.userId))] },
-      $or: [{ audience: { $ne: 'followers' } }, { authorId: req.userId }, { authorId: { $in: myFollowing } }],
+      ...(req.actingAsOfficial ? {} : { $or: [{ audience: { $ne: 'followers' } }, { authorId: req.userId }, { authorId: { $in: myFollowing } }] }),
     }).sort({ createdAt: -1 }).limit(100).lean();
     const grouped = {};
     const authorIds = [...new Set(stories.map(s => s.authorId.toString()))];
@@ -5190,7 +5219,7 @@ app.get('/snapsa/posts', snapAuth, async (req, res) => {
     let allowedAuthors = [];
     if (!mineOnly && me) allowedAuthors = (await Follower.find({ followerId: me }).lean()).map(f => String(f.followingId));
     const hidden = me ? await hiddenPrivateAuthorIds(me) : [];
-    const q = mineOnly ? { authorId: me } : {
+    const q = mineOnly ? { authorId: me } : req.actingAsOfficial ? { authorId: { $nin: restrictedIds }, $or: [{ visibility: { $ne: 'me' } }, { authorId: me }] } : {
       authorId: { $nin: [...restrictedIds, ...hidden] },
       $or: [{ visibility: 'everyone' }, { authorId: me }, { visibility: 'followers', authorId: { $in: allowedAuthors } }],
     };
@@ -8106,7 +8135,7 @@ app.get('/snapsa/admin/ads', snapAuth, requireSnapAdmin, async (req, res) => {
 });
 
 // ── Get Verified: users request the pink Snapsa badge for a period; admins approve ──
-const VERIFIED_PRICE_USD_PER_MONTH = 30;
+const VERIFIED_PRICE_USD_PER_MONTH = 100;   // Snapzap Pro (the pink badge) — $100 per month
 const VERIFIED_MONTH_OPTIONS = [1, 3, 6, 12];
 const VERIFIED_DAYS_PER_MONTH = 30;
 const DAY_MS = 86400000;
@@ -10596,6 +10625,127 @@ app.post('/snapsa/store/purchase', snapAuthRequired, async (req, res) => {
   } finally {
     if (session) await session.endSession();
   }
+});
+
+
+// ───────── Snapzap Pro, video length, Snapsa Technologies (official account), video promotion ─────────
+const FREE_MAX_VIDEO_SEC = parseInt(process.env.SNAPSA_FREE_MAX_VIDEO_SEC || '180');
+const PRO_MAX_VIDEO_SEC = 30 * 60;
+function probeDurationSec(file) {
+  return new Promise((resolve) => {
+    try {
+      if (!ffmpeg) return resolve(0);
+      ffmpeg.ffprobe(file, (err, md) => resolve(err ? 0 : Number(md?.format?.duration) || 0));
+    } catch { resolve(0); }
+  });
+}
+app.get('/snapsa/pro/info', snapAuthRequired, async (req, res) => {
+  try {
+    const isPro = (await getSnapsaVerifiedIds()).has(String(req.userId));
+    res.json({ isPro, maxVideoSeconds: isPro ? PRO_MAX_VIDEO_SEC : FREE_MAX_VIDEO_SEC, giftRefundRate: isPro ? 0.5 : GIFT_TO_COIN_REFUND_RATE, priceUsd: VERIFIED_PRICE_USD_PER_MONTH, actingAsOfficial: !!req.actingAsOfficial });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Snapsa Technologies = a real account (username "snapsa") that only the founder can switch into.
+let _officialId = null, _officialAt = 0;
+async function getOfficialId() {
+  if (_officialId && Date.now() - _officialAt < 60000) return _officialId;
+  const p = await SnapsaProfile.findOne({ username: 'snapsa', officialLabel: 'OFFICIAL' }).select('userId').lean().catch(() => null);
+  if (p) { _officialId = String(p.userId); _officialAt = Date.now(); }
+  return _officialId;
+}
+async function isRealFounder(uid) {
+  const r = await SnapsaIdentity.findById(uid).select('founder').lean().catch(() => null);
+  return !!(r && r.founder);
+}
+app.post('/snapsa/founder/official/ensure', snapAuthRequired, async (req, res) => {
+  try {
+    const real = req.realUserId || req.userId;
+    if (!(await isRealFounder(real))) return res.status(403).json({ error: 'Only the founder can use the Snapsa Technologies account' });
+    let prof = await SnapsaProfile.findOne({ username: 'snapsa' });
+    if (!prof) {
+      const idn = await SnapsaIdentity.create({ zkCommitment: 'official-' + crypto.randomBytes(16).toString('hex'), encryptedIdentity: '-', identitySalt: '-', identityIv: '-', setupProof: '-', founder: true, isAdmin: true });
+      prof = await SnapsaProfile.create({ userId: idn._id, username: 'snapsa', displayName: 'Snapsa Technologies', bio: 'The official Snapsa account.', officialLabel: 'OFFICIAL', officialOrg: 'Snapsa Technologies' });
+    } else {
+      const set = {};
+      if (prof.officialLabel !== 'OFFICIAL') set.officialLabel = 'OFFICIAL';
+      if (!prof.displayName) set.displayName = 'Snapsa Technologies';
+      if (Object.keys(set).length) await SnapsaProfile.updateOne({ _id: prof._id }, { $set: set });
+      await SnapsaIdentity.updateOne({ _id: prof.userId }, { $set: { founder: true, isAdmin: true } });
+    }
+    if (typeof req.body?.location === 'string') await SnapsaProfile.updateOne({ _id: prof._id }, { $set: { location: req.body.location.slice(0, 120) } });
+    _officialId = String(prof.userId); _officialAt = Date.now(); _verifiedAt = 0;
+    res.json({ success: true, id: String(prof.userId), username: 'snapsa', displayName: 'Snapsa Technologies' });
+  } catch (e) { console.error('[official/ensure]', e); res.status(500).json({ error: e.message }); }
+});
+
+// Video promotion: $0.05 per 1,000 likes. You pay up front in coins; the video is shown at the top of the feed until the likes
+// you paid for are reached (or the days run out).
+const PROMO_USD_PER_1000_LIKES = 0.05;
+const promoLikesPerCoin = () => Math.floor((SNAPSA_COIN_VALUE_USD / PROMO_USD_PER_1000_LIKES) * 1000);
+const snapsaVideoPromoSchema = new mongoose.Schema({
+  videoId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+  postId: { type: mongoose.Schema.Types.ObjectId },
+  ownerId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+  coins: { type: Number, required: true },
+  likesBudget: { type: Number, required: true },
+  startLikes: { type: Number, default: 0 },
+  likesGained: { type: Number, default: 0 },
+  endsAt: { type: Date, required: true },
+  status: { type: String, enum: ['active', 'done'], default: 'active', index: true },
+  lastShownAt: { type: Date, default: null },
+}, { timestamps: true, collection: 'snapsa_video_promos' });
+const SnapsaVideoPromo = mongoose.models.SnapsaVideoPromo || mongoose.model('SnapsaVideoPromo', snapsaVideoPromoSchema);
+async function promoLikeCounts(postIds) {
+  const rows = await mongoose.connection.collection('posts').find({ _id: { $in: postIds } }, { projection: { likeCount: 1 } }).toArray();
+  return new Map(rows.map(r => [String(r._id), Number(r.likeCount) || 0]));
+}
+async function settlePromos(promos) {
+  const counts = await promoLikeCounts(promos.map(p => p.postId).filter(Boolean));
+  const live = [];
+  for (const p of promos) {
+    const gained = Math.max(0, (counts.get(String(p.postId)) ?? p.startLikes) - p.startLikes);
+    const done = gained >= p.likesBudget || new Date(p.endsAt) <= new Date();
+    p.likesGained = Math.min(gained, p.likesBudget);
+    SnapsaVideoPromo.updateOne({ _id: p._id }, { $set: { likesGained: p.likesGained, ...(done ? { status: 'done' } : {}) } }).catch(() => {});
+    if (done) p.status = 'done'; else live.push(p);
+  }
+  return live;
+}
+async function activePromoVideoIds(n, excludeIds = []) {
+  const promos = await SnapsaVideoPromo.find({ status: 'active' }).sort({ lastShownAt: 1 }).limit(30).lean();
+  if (!promos.length) return [];
+  const live = (await settlePromos(promos)).filter(p => !excludeIds.includes(String(p.videoId))).slice(0, n);
+  if (live.length) SnapsaVideoPromo.updateMany({ _id: { $in: live.map(p => p._id) } }, { $set: { lastShownAt: new Date() } }).catch(() => {});
+  return live.map(p => p.videoId);
+}
+app.get('/snapsa/promos/price', snapAuthRequired, (req, res) => res.json({ usdPer1000Likes: PROMO_USD_PER_1000_LIKES, likesPerCoin: promoLikesPerCoin(), coinValueUsd: SNAPSA_COIN_VALUE_USD }));
+app.post('/snapsa/videos/:id/promote', snapAuthRequired, async (req, res) => {
+  try {
+    const coins = Math.floor(Number(req.body.coins));
+    const days = Math.min(30, Math.max(1, Math.floor(Number(req.body.days)) || 7));
+    if (!Number.isFinite(coins) || coins < 1 || coins > 1000) return res.status(400).json({ error: 'Choose between 1 and 1000 coins' });
+    const sv = await SnapsaVideo.findById(req.params.id).lean();
+    if (!sv) return res.status(404).json({ error: 'Video not found' });
+    if (String(sv.authorId) !== String(req.userId)) return res.status(403).json({ error: 'You can only promote your own videos' });
+    if (sv.privacy?.visibility === 'private') return res.status(400).json({ error: 'Make the video public first' });
+    if (await SnapsaVideoPromo.findOne({ videoId: sv._id, status: 'active', endsAt: { $gt: new Date() } }).lean()) return res.status(400).json({ error: 'This video is already being promoted' });
+    if ((await getSnapsaCoinBalance(req.userId)) < coins) return res.status(400).json({ error: 'Not enough coins. Add coins in your wallet first.' });
+    const startLikes = (await promoLikeCounts([sv.postId])).get(String(sv.postId)) || 0;
+    await awardCoins(req.userId, -coins);
+    treasuryMove(coins, { kind: 'video_promo', userId: req.userId, note: `Promote video ${sv._id}` });
+    logCoinTransaction({ userId: req.userId, type: 'debit', amount: coins, description: 'Video promotion', metadata: { videoId: String(sv._id), days } }).catch(() => {});
+    const promo = await SnapsaVideoPromo.create({ videoId: sv._id, postId: sv.postId, ownerId: req.userId, coins, likesBudget: coins * promoLikesPerCoin(), startLikes, endsAt: new Date(Date.now() + days * 86400000) });
+    res.json({ success: true, promo: { id: promo._id, likesBudget: promo.likesBudget, endsAt: promo.endsAt } });
+  } catch (e) { console.error('[promote]', e); res.status(500).json({ error: e.message }); }
+});
+app.get('/snapsa/promos/mine', snapAuthRequired, async (req, res) => {
+  try {
+    const promos = await SnapsaVideoPromo.find({ ownerId: req.userId }).sort({ createdAt: -1 }).limit(30).lean();
+    const act = promos.filter(p => p.status === 'active');
+    if (act.length) await settlePromos(act);
+    res.json({ promos: promos.map(p => ({ id: p._id, videoId: p.videoId, coins: p.coins, status: p.status, likesGained: p.likesGained, likesBudget: p.likesBudget, endsAt: p.endsAt })) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/snapsa/watch-progress', snapAuthRequired, async (req, res) => {
