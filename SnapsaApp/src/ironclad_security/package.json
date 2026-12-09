@@ -1,0 +1,16 @@
+{
+  "name": "ironclad_security",
+  "type": "module",
+  "description": "Snapsa security module (identity proofs, end-to-end messages, post and call encryption) built for WebAssembly",
+  "version": "0.1.0",
+  "files": [
+    "ironclad_security_bg.wasm",
+    "ironclad_security.js",
+    "ironclad_security.d.ts"
+  ],
+  "main": "ironclad_security.js",
+  "types": "ironclad_security.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
