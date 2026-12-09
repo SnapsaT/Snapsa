@@ -1,4 +1,4 @@
-// FrontEnd/src/lib.rs
+// SnapsaApp/src/lib.rs
 // ============================================================================
 // SNAPSA SECURITY - WASM ENTRY POINT
 // Built with wasm-pack into the file the app imports as './ironclad_security'.
@@ -7,9 +7,9 @@
 pub use secrecy::{ExposeSecret, Secret};
 
 // Identity (unchanged, postponed)
-#[path = "ZKPSNAK.rs"]
-pub mod zkpsnak;
-pub use zkpsnak::{generate_login_proof, to_js_error};
+//#[path = "ZKPSNAK.rs"]
+//pub mod zkpsnak;
+//pub use zkpsnak::{generate_login_proof, to_js_error};
 
 // End-to-end chat encryption (ratchet sessions, ephemeral messages, PIN key derivation)
 #[path = "MessageSecurity.rs"]
