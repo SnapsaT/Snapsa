@@ -898,7 +898,7 @@ const makeWatermarkOverlay = async (username, opts = {}) => {
   } catch { return ''; }
 };
  
-const isActingOfficial = () => { try { return localStorage.getItem('snapsa_act_as') === 'official' && !!localStorage.getItem('snapsa_official_id'); } catch { return false; } };
+const isActingOfficial = () => { try { return localStorage.getItem('snapsa_act_as') === 'official'; } catch { return false; } };
 const fmtWatch = (ms) => { const t = Math.max(0, Math.floor((ms || 0) / 1000)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
 const snapFetchNetwork = (path, opts = {}) => {
   
@@ -3887,12 +3887,14 @@ const scrollRef = useRef(null);
     const tick = setInterval(() => {
       const now = Date.now(); const d = Math.min(2000, now - last); last = now;
       if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;   // offline watching does not count
       watchPendingRef.current += d;
       setWatchProgressMs(p => Math.min(watchThresholdMs, p + d));
     }, 1000);
     const flush = () => {
       const ms = Math.round(watchPendingRef.current);
       if (ms < 1000) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;   // keep it until we are back online
       watchPendingRef.current = 0;
       snapFetch('/snapsa/watch-progress', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deltaMs: Math.min(ms, 45000) }) })
         .then(r => r.ok ? r.json() : null).then(d => {
@@ -4284,13 +4286,12 @@ return (
             onClick={() => {
               showToast?.(watchClaimedToday
                 ? "You've earned today's watch reward 🎉"
-                : `You have watched ${fmtWatch(watchProgressMs)} of ${fmtWatch(watchThresholdMs)} today. Watch the full time in a day and you earn the daily reward.`, 'info');
+                : 'Keep watching while you are online. Watch the full time in a day and you earn the daily reward.', 'info');
             }}
             style={{ marginTop:4, padding:'5px 0', width:150, cursor:'pointer' }}>
             <div style={{ height:5, borderRadius:999, background:'rgba(255,255,255,0.14)', overflow:'hidden' }}>
               <div style={{ height:'100%', width: watchClaimedToday ? '100%' : `${Math.min(100, (watchProgressMs/watchThresholdMs)*100)}%`, background:`linear-gradient(90deg, ${S.pink}, #ff7aa8)`, borderRadius:999, transition:'width .4s' }}/>
             </div>
-            <p style={{ color:S.gray, fontSize:10.5, margin:'3px 0 0', fontVariantNumeric:'tabular-nums' }}>{watchClaimedToday ? 'Reward earned today 🎉' : `${fmtWatch(watchProgressMs)} / ${fmtWatch(watchThresholdMs)} watched today`}</p>
           </div>
         )}
 
@@ -14664,7 +14665,6 @@ const ActAsOfficialCard = ({ showToast }) => {
         const r = await snapFetch('/snapsa/founder/official/ensure', { method:'POST', body:'{}' });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) { showToast?.(d.error || 'Could not open Snapsa Technologies', 'error'); setBusy(false); return; }
-        localStorage.setItem('snapsa_official_id', d.id);     
         localStorage.setItem('snapsa_act_as', 'official');
       } else localStorage.removeItem('snapsa_act_as');
     } catch { showToast?.('Could not switch right now', 'error'); setBusy(false); return; }
@@ -16830,6 +16830,13 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
             const gmine = m.senderId?.toString() === (currentUser?._id || currentUser?.id)?.toString();
             const gb = m.giftBox || {};
             const gwho = chatUser.displayName || chatUser.authorName || chatUser.username || 'They';
+            if (chatLock.hidden) return (
+              <div key={m._id} style={{ alignSelf: gmine ? 'flex-end' : 'flex-start', maxWidth:'75%' }}>
+                <div style={{ background: (gmine ? bubbleColours.mine : bubbleColours.theirs).bg, borderRadius: gmine ? '22px 22px 6px 22px' : '22px 22px 22px 6px', padding:'10px 16px 7px', border: (gmine ? bubbleColours.mine : bubbleColours.theirs).border }}>
+                  <span style={{ color:'white', fontSize:14, fontWeight:800, letterSpacing:.6, display:'flex', alignItems:'center', gap:6, padding:'2px 0 4px' }}>👻 ENCRYPTED</span>
+                </div>
+              </div>
+            );
             return (
               <div key={m._id} style={{ alignSelf: gmine ? 'flex-end' : 'flex-start', maxWidth:'78%', padding:'12px 14px', borderRadius:18, background:'linear-gradient(135deg,rgba(162,28,175,.35),rgba(236,72,153,.25))', border:'1px solid rgba(236,72,153,.55)', boxShadow:'0 0 16px rgba(217,70,239,.25)' }}>
                 <div style={{ display:'flex', alignItems:'center', gap:10 }}>
@@ -16877,7 +16884,7 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
           );
           const isOwn = m.senderId?.toString() === (currentUser?._id || currentUser?.id)?.toString();
           const status = (m.type==='voice' && m.listenedAt) ? 'listened' : (m.status || (m.readAt ? 'read' : m.deliveredAt ? 'delivered' : 'sent'));
-          const lockedHide = chatLock.hidden && !(m.deletedForEveryone || m.deletedForMe);
+          const lockedHide = !!chatLock.hidden;
           const isMediaOnly = (m.type === 'photo' || m.type === 'video') && !m.burn && !lockedHide && !m.unsent;
           return (
             <div key={m._id} style={{ alignSelf: isOwn?'flex-end':'flex-start', maxWidth:'75%' }}
@@ -16893,11 +16900,13 @@ const SnapsaDMScreen = ({ currentUser, chatUser, onBack, showToast, onMessageSen
                   ? { position:'relative', borderRadius:12, padding:0, background:'transparent', border:'none', userSelect:'none', touchAction:'pan-y', overflow:'hidden', width:132 }
                   /* Notice we make the card bubble slightly translucent so the background peeks through */
                   : { position:'relative', background: (isOwn ? bubbleColours.mine : bubbleColours.theirs).bg, borderRadius: isOwn?'22px 22px 6px 22px':'22px 22px 22px 6px', padding:'10px 16px 7px', border: (isOwn ? bubbleColours.mine : bubbleColours.theirs).border, boxShadow: (isOwn ? bubbleColours.mine : bubbleColours.theirs).glow, transition:'background 1.5s ease', userSelect:'none', touchAction:'pan-y' }}>
-                {(m.deletedForEveryone || m.deletedForMe) ? (
+                {lockedHide ? (
+                  <span style={{ color:'white', fontSize:14, fontWeight:800, letterSpacing:.6, display:'flex', alignItems:'center', gap:6, padding:'2px 0 4px' }}>👻 ENCRYPTED</span>
+                ) : (m.deletedForEveryone || m.deletedForMe) ? (
                   m.deletedForEveryone && m.kept ? (
                     <div>
-                      <span style={{ display:'inline-flex', alignItems:'center', gap:4, color:'#fca5a5', fontSize:10.5, fontWeight:800, letterSpacing:.4, background:'rgba(239,68,68,.16)', borderRadius:999, padding:'2px 8px' }}><Trash2 size={10}/> DELETED</span>
-                      {renderKept(m.kept, isOwn)}
+                      <span onClick={(e) => { e.stopPropagation(); setReveal(r => ({ ...r, [m._id]: !r[m._id] })); }} style={{ display:'inline-flex', alignItems:'center', gap:4, color:'#fca5a5', fontSize:10.5, fontWeight:800, letterSpacing:.4, background:'rgba(239,68,68,.16)', borderRadius:999, padding:'2px 8px', cursor:'pointer' }}><Trash2 size={10}/> DELETED{reveal[m._id] ? ' ▾' : ' ▸'}</span>
+                      {reveal[m._id] && renderKept(m.kept, isOwn)}
                     </div>
                   ) : (
                   <span style={{ display:'flex', alignItems:'center', gap:6, color:isOwn?'rgba(255,255,255,0.7)':S.gray, fontSize:13.5, fontStyle:'italic' }}>
@@ -18456,17 +18465,12 @@ const sendOutboxItem = (it) => {
   return snapFetch(it.kind === 'story' ? '/snapsa/stories' : `/snapsa/messages/${it.target}`, { method: 'POST', body: fd });
 };
 
-const SnapsaAppInner = ({ onClose, currentUser: currentUserProp, userData: userDataProp, followers=[], following=[], timeline=[], showToast: showToastRaw, authToken, api, useAuth }) => {
+const SnapsaAppInner = ({ onClose, currentUser: currentUserProp, userData, followers=[], following=[], timeline=[], showToast: showToastRaw, authToken, api, useAuth }) => {
   // Never show server addresses or technical network text to people: those become a plain "Network error".
   const showToast = React.useMemo(() => showToastRaw ? (m, t) => showToastRaw(friendlyError(m), t) : showToastRaw, [showToastRaw]);
   // The signed-in token is the source of truth for "who am I". If the user object carries a different _id
   // (e.g. an old WernTjat id) own videos/chats were treated as someone else's and chat deletes hit the wrong chat.
-    const userData = isActingOfficial() ? null : userDataProp;
   const currentUser = React.useMemo(() => {
-    if (isActingOfficial()) {
-      const id = localStorage.getItem('snapsa_official_id');
-      return { _id: id, id, name: 'Snapsa Technologies', displayName: 'Snapsa Technologies' };
-    }
     try {
       const tok = getSnapToken() || authToken;
       const b = tok && tok.split('.')[1];
