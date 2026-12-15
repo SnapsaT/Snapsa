@@ -1,0 +1,53 @@
+# .github/workflows/build-snapsa-security.yml
+# Builds the Snapsa security module (messages, posts, calls) and saves it in the repo at SnapsaApp/src/snapsa_security/
+# Run it by hand: GitHub → Actions → "Build Snapsa security" → Run workflow.
+name: Build Snapsa security
+
+on:
+  workflow_dispatch:
+    inputs:
+      save:
+        description: "Save the result in the repo? ('no' = test build only)"
+        default: "yes"
+        type: choice
+        options: ["yes", "no"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: SnapsaApp/rust-security
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build
+        working-directory: SnapsaApp/rust-security
+        run: wasm-pack build --target web --release --out-dir ../src/snapsa_security --out-name snapsa_security
+
+      - name: Save the build in the repo
+        if: ${{ inputs.save == 'yes' }}
+        run: |
+          rm -f SnapsaApp/src/snapsa_security/.gitignore
+          git config user.name "snapsa-build"
+          git config user.email "build@users.noreply.github.com"
+          git add -f SnapsaApp/src/snapsa_security
+          git commit -m "Build Snapsa security module" || echo "Nothing changed"
+          git push
+
+      - name: Also keep a downloadable copy
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapsa_security
+          path: SnapsaApp/src/snapsa_security
