@@ -32,7 +32,7 @@ fs.writeFileSync(path.join(res, 'values', 'snapsa_notif.xml'),
 // 3) manifest: permissions + default notification icon / colour / channel
 const mfPath = path.join(main, 'AndroidManifest.xml');
 let mf = fs.readFileSync(mfPath, 'utf8');
-for (const p of ['POST_NOTIFICATIONS', 'VIBRATE', 'WAKE_LOCK', 'MODIFY_AUDIO_SETTINGS', 'USE_FULL_SCREEN_INTENT']) {
+for (const p of ['POST_NOTIFICATIONS', 'VIBRATE', 'WAKE_LOCK', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'MODIFY_AUDIO_SETTINGS', 'USE_FULL_SCREEN_INTENT']) {
   if (!mf.includes(`android.permission.${p}"`)) mf = mf.replace('<application', `<uses-permission android:name="android.permission.${p}" />\n    <application`);
 }
 const metas = [
@@ -113,6 +113,7 @@ public class MainActivity extends BridgeActivity {
     registerPlugin(SnapsaRingtonePlugin.class);
     registerPlugin(SnapsaMediaPlugin.class);
     registerPlugin(SnapsaAudioPlugin.class);
+    registerPlugin(SnapsaTransferPlugin.class);
     super.onCreate(savedInstanceState);
     createSnapsaChannels();
     handleSnapsaLink(getIntent());
@@ -489,6 +490,103 @@ public class SnapsaMessagingService extends FirebaseMessagingService {
 }
 `);
 
+
+// 6) Transfers keep running when you leave the app: a small "Snapsa is sending your videos" notification keeps the app alive (foreground service)
+fs.writeFileSync(path.join(dir, 'SnapsaTransferService.java'), `package ${pkg};
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+import androidx.core.app.NotificationCompat;
+
+// Shown only while videos are uploading or downloading. It stops itself when the app is swiped away from recent apps.
+public class SnapsaTransferService extends Service {
+  private static final String CH = "snapsa_transfers_v1";
+  private static final int NOTIF_ID = 4711;
+  private PowerManager.WakeLock wl;
+
+  @Override public IBinder onBind(Intent i) { return null; }
+
+  @Override
+  public int onStartCommand(Intent intent, int flags, int startId) {
+    String text = intent != null ? intent.getStringExtra("text") : null;
+    if (text == null || text.isEmpty()) text = "Snapsa is sending your videos";
+    try {
+      if (Build.VERSION.SDK_INT >= 26) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        NotificationChannel c = new NotificationChannel(CH, "Uploads and downloads", NotificationManager.IMPORTANCE_LOW);
+        c.setDescription("Shows while Snapsa is uploading or downloading videos");
+        c.setShowBadge(false);
+        nm.createNotificationChannel(c);
+      }
+      int icon = getResources().getIdentifier("ic_stat_snapsa", "drawable", getPackageName());
+      if (icon == 0) icon = android.R.drawable.stat_sys_upload;
+      NotificationCompat.Builder b = new NotificationCompat.Builder(this, CH)
+          .setSmallIcon(icon).setContentTitle("Snapsa").setContentText(text)
+          .setOngoing(true).setOnlyAlertOnce(true).setProgress(0, 0, true)
+          .setPriority(NotificationCompat.PRIORITY_LOW).setCategory(NotificationCompat.CATEGORY_PROGRESS);
+      Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
+      if (open != null) b.setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+      Notification n = b.build();
+      if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+      else startForeground(NOTIF_ID, n);
+      if (wl == null) {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "snapsa:transfer");
+        wl.setReferenceCounted(false);
+      }
+      if (!wl.isHeld()) wl.acquire(3 * 60 * 60 * 1000L);
+    } catch (Exception e) { stopSelf(); }
+    return START_NOT_STICKY;
+  }
+
+  @Override public void onTaskRemoved(Intent rootIntent) { stopSelf(); super.onTaskRemoved(rootIntent); }
+
+  @Override
+  public void onDestroy() {
+    try { if (wl != null && wl.isHeld()) wl.release(); } catch (Exception ignored) {}
+    super.onDestroy();
+  }
+}
+`);
+
+fs.writeFileSync(path.join(dir, 'SnapsaTransferPlugin.java'), `package ${pkg};
+
+import android.content.Intent;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+// start() when a video upload/download begins, stop() when the queue is empty.
+@CapacitorPlugin(name = "SnapsaTransfer")
+public class SnapsaTransferPlugin extends Plugin {
+  @PluginMethod
+  public void start(PluginCall call) {
+    try {
+      Intent i = new Intent(getContext(), SnapsaTransferService.class);
+      i.putExtra("text", call.getString("text", "Snapsa is sending your videos"));
+      ContextCompat.startForegroundService(getContext(), i);
+      call.resolve();
+    } catch (Exception e) { call.reject(e.getMessage() == null ? "could not start" : e.getMessage()); }
+  }
+
+  @PluginMethod
+  public void stop(PluginCall call) {
+    try { getContext().stopService(new Intent(getContext(), SnapsaTransferService.class)); } catch (Exception ignored) {}
+    call.resolve();
+  }
+}
+`);
+
 // the service must be listed in the manifest, ahead of the stock push service, and needs the Firebase messaging library at compile time
 {
   let mf2 = fs.readFileSync(mfPath, 'utf8');
@@ -496,6 +594,12 @@ public class SnapsaMessagingService extends FirebaseMessagingService {
     mf2 = mf2.replace('</application>', `    <service android:name="${pkg}.SnapsaMessagingService" android:exported="false">
             <intent-filter android:priority="100"><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
+    </application>`);
+    fs.writeFileSync(mfPath, mf2);
+  }
+  if (!mf2.includes('SnapsaTransferService')) {
+    mf2 = fs.readFileSync(mfPath, 'utf8');
+    mf2 = mf2.replace('</application>', `    <service android:name="${pkg}.SnapsaTransferService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>`);
     fs.writeFileSync(mfPath, mf2);
   }
