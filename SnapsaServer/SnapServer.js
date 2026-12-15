@@ -1,5 +1,6 @@
 
 
+
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
@@ -2098,20 +2099,20 @@ function buildOverlayFilters({ W, H, endStart, hasEnd, hasAudio, withSound, soun
   const cornerCrop = disc ? 'crop=iw:ih*0.83:0:0,' : '';
 
   const even = (n) => Math.max(2, Math.round(n / 2) * 2);
-  const wmW  = even(Math.min(Math.max(W * 0.40, 200), 720));
+  const wmW  = even(Math.min(Math.max(W * 0.34, 180), 520));   // corner mark (logo + avatar + name + tags)
   const endW = even(Math.min(W * 0.86, 1000));
   const f = [];
   if (hasEnd) {
     f.push('[1:v]format=rgba,split=2[wa][wb]');
     f.push(`[wa]${cornerCrop}scale=${wmW}:-1[wm]`);
     f.push(`[wb]scale=${endW}:-1[wbig]`);
-    f.push(`[0:v][wm]overlay=x=W*0.04:y=H-h-H*0.085:enable='lt(t\\,${endStart})'[v1]`);
+    f.push(`[0:v][wm]overlay=x=W*0.04:y=H-h-H*0.24:enable='lt(t\\,${endStart})'[v1]`);
     f.push(`[v1]drawbox=x=0:y=0:w=iw:h=ih:color=black@0.92:t=fill:enable='gte(t\\,${endStart})'[v2]`);
     f.push(`[v2][wbig]overlay=x=(W-w)/2:y=(H-h)/2:enable='gte(t\\,${endStart})'[v3]`);
     f.push('[v3]scale=trunc(iw/2)*2:trunc(ih/2)*2[vout]');
   } else {
     f.push(`[1:v]format=rgba,${cornerCrop}scale=${wmW}:-1[wm]`);
-    f.push('[0:v][wm]overlay=x=W*0.04:y=H-h-H*0.085[v1]');
+    f.push('[0:v][wm]overlay=x=W*0.04:y=H-h-H*0.24[v1]');
     f.push('[v1]scale=trunc(iw/2)*2:trunc(ih/2)*2[vout]');
   }
   const outputs = ['[vout]'];
@@ -3692,7 +3693,8 @@ app.post('/snapsa/auth/verify', async (req, res) => {
 app.get('/snapsa/me', snapAuth, async (req, res) => {
   try {
     const profile = await SnapsaProfile.findOne({ userId: req.userId }).lean();
-    res.json({ profile: profile || null });
+    const hasBadge = !!req.userId && (await getSnapsaVerifiedIds()).has(String(req.userId));
+    res.json({ profile: profile ? { ...profile, proBadge: hasBadge } : null });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -7992,7 +7994,7 @@ app.post('/snapsa/promo', snapAuth, uploadLimiter, uploadStory.single('media'), 
     const title = String(req.body.title || '').trim().slice(0, 80);
     const text = String(req.body.text || '').trim().slice(0, 300);
     const placement = ['story', 'post', 'video'].includes(req.body.placement) ? req.body.placement : 'video';
-    if (title.length < 3) return res.status(400).json({ error: 'Add a headline' });
+    if (title.length < 2) return res.status(400).json({ error: 'Add a headline (at least 2 letters)' });
     let ctaUrl = String(req.body.ctaUrl || '').trim().slice(0, 300);
     if (ctaUrl && !/^https:\/\//i.test(ctaUrl)) return res.status(400).json({ error: 'The link must start with https://' });
     const ctaLabel = String(req.body.ctaLabel || 'Learn more').trim().slice(0, 24) || 'Learn more';
@@ -8009,9 +8011,9 @@ app.post('/snapsa/promo', snapAuth, uploadLimiter, uploadStory.single('media'), 
       const up = await uploadToCloudinary(tempPath, { resourceType: isVideo ? 'video' : 'image', folder: 'snapsa/promos' });
       mediaFile = up.secure_url; mediaType = isVideo ? 'video' : 'photo'; cleanupTempFiles(tempPath);
     }
-    const profile = await SnapsaProfile.findOne({ userId: req.userId }).select('username').lean();
+    const profile = await SnapsaProfile.findOne({ userId: req.userId }).select('username displayName').lean();
     await awardCoins(req.userId, -plan.coins); charged = plan.coins;
-    const ad = await SnapsaPromo.create({ ownerId: req.userId, ownerName: profile?.username || '', title, text, mediaFile, mediaType, placement, ctaLabel, ctaUrl, days: plan.days, coinsPaid: plan.coins });
+    const ad = await SnapsaPromo.create({ ownerId: req.userId, ownerName: profile?.displayName || profile?.username || '', title, text, mediaFile, mediaType, placement, ctaLabel, ctaUrl, days: plan.days, coinsPaid: plan.coins });
     await logCoinTransaction({ userId: req.userId, type: 'debit', amount: -plan.coins, description: `Ad: ${plan.days} day${plan.days > 1 ? 's' : ''}`, metadata: { promoId: String(ad._id) } }).catch(() => {});
     notifyAllAdmins({ senderId: req.userId, type: 'promo_review', title: 'New ad to review', body: `${title} · ${plan.days} days`, data: { promoId: String(ad._id) } }, req.userId);
     res.json({ success: true, ad: shapePromo(ad.toObject(), true), newBalance: balance - plan.coins });
@@ -10667,7 +10669,6 @@ app.post('/snapsa/founder/official/ensure', snapAuthRequired, async (req, res) =
       const idn = await SnapsaIdentity.create({ zkCommitment: 'official-' + crypto.randomBytes(16).toString('hex'), encryptedIdentity: '-', identitySalt: '-', identityIv: '-', setupProof: '-', founder: true, isAdmin: true });
       prof = await SnapsaProfile.create({ userId: idn._id, username: 'snapsa', displayName: 'Snapsa Technologies', bio: 'The official Snapsa account.', officialLabel: 'OFFICIAL', officialOrg: 'Snapsa Technologies' });
     } else {
-      if (String(prof.userId) === String(real)) return res.status(409).json({ error: 'Your own account uses the username snapsa. Change it first, then switch.' });
       const set = {};
       if (prof.officialLabel !== 'OFFICIAL') set.officialLabel = 'OFFICIAL';
       if (!prof.displayName) set.displayName = 'Snapsa Technologies';
