@@ -800,101 +800,109 @@ const SnapsaAdLoader = ({ ready, onDone }) => {
 
 const makeWatermarkOverlay = async (username, opts = {}) => {
   try {
-    const name = String(username || '').replace(/^@/, '').trim().slice(0, 40);
+    let name = Array.from(String(username || '').replace(/^@/, '').trim()).slice(0, 40).join('');
+    let displayName = opts.displayName || null;
     if (!name || typeof document === 'undefined') return '';
     const loadImg = (src, cors) => new Promise((res, rej) => { const i = new Image(); if (cors) i.crossOrigin = 'anonymous'; i.onload = () => res(i); i.onerror = rej; i.src = src; });
     // Who is posting: avatar + verified badge (own profile, fetched once)
     let avatarUrl = opts.avatarUrl || null, verified = opts.verified;
     let crew = opts.crew, official = opts.official;
-    if (avatarUrl == null || verified == null || crew == null || official == null) {
+    if (displayName == null || verified == null) {
       try {
         const r = await snapFetchNetwork('/snapsa/me'); const d = r.ok ? await r.json() : null; const p = d?.profile || {};
         if (avatarUrl == null) avatarUrl = p.avatarUrl || null;
-        if (verified == null) verified = !!(p.tier === 'snapsa' || p.snapsaVerified || p.verified || p.wernTier || p.officialLabel || p.crewPosition);
+        if (displayName == null) displayName = String(p.displayName || '').trim();
+        if (verified == null) verified = !!p.proBadge;   // the pink tick only if the server says this account really has the badge
         if (crew == null) crew = p.crewPosition ? 'CREW' : '';
         if (official == null) official = p.officialLabel || '';
       } catch {}
     }
-    let logoImg = null, avatarImg = null;
-    try { logoImg = await loadImg('/SnapsaWatermark.png'); } catch {}
-    if (avatarUrl) { try { avatarImg = await loadImg(mediaHref(avatarUrl), true); } catch {} }
+    if (displayName) name = Array.from(String(displayName)).slice(0, 40).join('');   // the mark shows your name, never your username
+    let logoImg = null;
+    try { logoImg = await loadImg('/SnapsaHub.png'); } catch {}   // the picture in SnapsaApp/public: change that file and the baked mark changes too
 
     // Picture is 728px wide: the server uses that width to know this is the new layout
     // (top 83% = corner watermark, whole picture = the end screen with "DISCOVER ON SNAPSA").
     const W = 728;
     const lh = logoImg ? Math.round(W * logoImg.naturalHeight / logoImg.naturalWidth) : 90;
-    const rowH = 118, gap = 14;
-    crew = crew || ''; official = official || '';
-    const offH = official ? 58 : 0;
-    const mainH = lh + gap + rowH + offH + 12;
+    // Like the sample: logo on top; under it avatar + name (yellow) + CREW pill + pink tick; OFFICIAL pill below.
+    let avImg = null;
+    if (avatarUrl) { try { avImg = await loadImg(mediaHref(avatarUrl), true); } catch {} }
+    const av = 96, rowGap = 14, pillH = 40, gap = 10;
+    const rowH = Math.max(av, 64);
+    const mainH = lh + gap + rowH + (official ? 10 + pillH : 0) + 12;
     const H = Math.ceil(mainH / 0.83);
-    const canvas = document.createElement('canvas');
-    canvas.width = W; canvas.height = H;
-    const ctx = canvas.getContext('2d');
-    ctx.shadowColor = 'rgba(0,0,0,0.65)'; ctx.shadowBlur = 8; ctx.shadowOffsetX = 1; ctx.shadowOffsetY = 1;
-    if (logoImg) ctx.drawImage(logoImg, 0, 0, W, lh);
-    else { ctx.fillStyle = '#fff'; ctx.font = '900 84px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText('SNAPSA', 0, 0); }
-
-    // Row: [avatar] name [badge], centred
-    ctx.font = '700 58px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-    const nameW = Math.min(ctx.measureText(name).width, W - 230);
-    const av = 98, badge = verified ? 50 : 0, g1 = 22, g2 = verified ? 14 : 0;
-    const crewH = Math.round(badge * 0.8), crewW = crew ? Math.round(crewH * 2.6) : 0, g3 = crew ? 12 : 0;
-    const rowW = av + g1 + nameW + g3 + crewW + g2 + badge;
-    let x = Math.max(10, (W - rowW) / 2);
-    const cy = lh + gap + rowH / 2;
-    // avatar with white ring
-    ctx.save();
-    ctx.beginPath(); ctx.arc(x + av / 2, cy, av / 2, 0, Math.PI * 2); ctx.closePath();
-    ctx.fillStyle = '#ffffff'; ctx.fill();
-    ctx.beginPath(); ctx.arc(x + av / 2, cy, av / 2 - 5, 0, Math.PI * 2); ctx.closePath(); ctx.clip();
-    if (avatarImg) ctx.drawImage(avatarImg, x + 5, cy - av / 2 + 5, av - 10, av - 10);
-    else { ctx.fillStyle = '#7C3AED'; ctx.fillRect(x, cy - av / 2, av, av); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.shadowColor = 'transparent'; ctx.fillText((name[0] || 'S').toUpperCase(), x + av / 2, cy + 3); }
-    ctx.restore();
-    x += av + g1;
-    // name
-    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.font = '700 58px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-    ctx.fillText(name, x, cy + 2, nameW);
-    x += nameW + g3;
-    if (crew) {
-      ctx.save(); ctx.shadowColor = 'rgba(255,90,0,0.9)'; ctx.shadowBlur = 10;
-      const pg = ctx.createLinearGradient(x, 0, x + crewW, 0); pg.addColorStop(0, '#ff9a1f'); pg.addColorStop(0.55, '#ff4d00'); pg.addColorStop(1, '#d61a00');
-      ctx.fillStyle = pg; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, cy - crewH / 2, crewW, crewH, crewH / 2) : ctx.rect(x, cy - crewH / 2, crewW, crewH); ctx.fill();
-      ctx.shadowColor = 'transparent'; ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = `900 ${Math.round(crewH * 0.58)}px system-ui, sans-serif`;
-      try { ctx.letterSpacing = '2px'; } catch {}
-      ctx.fillText('CREW', x + crewW / 2 + 1, cy + 1); try { ctx.letterSpacing = '0px'; } catch {}
-      ctx.restore(); ctx.textAlign = 'left';
-    }
-    x += crewW + g2;
-    // verified badge (pink scalloped seal with a white tick)
-    if (verified) {
-      ctx.save(); ctx.translate(x, cy - badge / 2); ctx.scale(badge / 24, badge / 24);
-      ctx.fillStyle = '#D81B60'; ctx.fill(new Path2D('M12 2l2.4 1.4 2.7-.4 1.3 2.4 2.4 1.4-.4 2.7L22 12l-1.6 2.5.4 2.7-2.4 1.4-1.3 2.4-2.7-.4L12 22l-2.4-1.4-2.7.4-1.3-2.4-2.4-1.4.4-2.7L2 12l1.6-2.5-.4-2.7 2.4-1.4 1.3-2.4 2.7.4L12 2z'));
-      ctx.shadowColor = 'transparent'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      ctx.stroke(new Path2D('M8.4 12.4l2.4 2.4 4.8-5'));
+    const draw = (withAvatar) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = W; canvas.height = H;
+      const ctx = canvas.getContext('2d');
+      ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 8; ctx.shadowOffsetX = 1; ctx.shadowOffsetY = 1;
+      if (logoImg) ctx.drawImage(logoImg, 0, 0, W, lh);
+      else { ctx.fillStyle = '#fff'; ctx.font = '900 84px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText('SNAPSA', 0, 0); }
+      const cy = lh + gap + rowH / 2;
+      let x = 6;
+      // avatar (round, white ring)
+      ctx.save();
+      ctx.beginPath(); ctx.arc(x + av / 2, cy, av / 2, 0, Math.PI * 2); ctx.closePath();
+      ctx.fillStyle = '#2a1647'; ctx.fill();
+      if (withAvatar && avImg) { ctx.save(); ctx.clip(); ctx.drawImage(avImg, x, cy - av / 2, av, av); ctx.restore(); }
+      else { ctx.shadowColor = 'transparent'; ctx.fillStyle = '#fff'; ctx.font = '800 48px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(Array.from(name)[0]?.toUpperCase() || '', x + av / 2, cy + 2); }
+      ctx.shadowColor = 'transparent'; ctx.lineWidth = 4; ctx.strokeStyle = '#fff';
+      ctx.beginPath(); ctx.arc(x + av / 2, cy, av / 2 - 2, 0, Math.PI * 2); ctx.stroke();
       ctx.restore();
-    }
-    if (official) {
-      ctx.save(); ctx.shadowColor = 'transparent';
-      const ph = 36; ctx.font = '900 21px system-ui, sans-serif'; try { ctx.letterSpacing = '3px'; } catch {}
-      const pw = Math.ceil(ctx.measureText(String(official).toUpperCase()).width) + 36, px = (W - pw) / 2, py = lh + gap + rowH + 4;
-      const og = ctx.createLinearGradient(px, 0, px + pw, 0); og.addColorStop(0, '#39ff14'); og.addColorStop(1, '#00e5ff');
-      ctx.fillStyle = og; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(px, py, pw, ph, ph / 2) : ctx.rect(px, py, pw, ph); ctx.fill();
-      ctx.fillStyle = '#0a0014'; official = String(official).toUpperCase(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(official, W / 2 + 1, py + ph / 2 + 1);
+      x += av + rowGap;
+      // pieces to the right of the name: CREW pill + pink tick
+      const crewW = crew ? 100 : 0, tick = verified ? 46 : 0, sp = 12;
+      const right = (crew ? sp + crewW : 0) + (verified ? sp + tick : 0);
+      ctx.font = '800 52px system-ui, -apple-system, "Segoe UI", Roboto, "Noto Color Emoji", sans-serif';
+      const nameW = Math.min(ctx.measureText(name).width, W - x - 6 - right);
+      ctx.fillStyle = '#FFD21F'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(name, x, cy + 2, nameW);
+      x += nameW;
+      if (crew) {
+        x += sp;
+        const g = ctx.createLinearGradient(x, 0, x + crewW, 0); g.addColorStop(0, '#ff7a18'); g.addColorStop(1, '#ff3d2e');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(x, cy - 19, crewW, 38, 19); ctx.fill();
+        ctx.shadowColor = 'transparent'; ctx.fillStyle = '#fff'; ctx.font = '900 25px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText('CREW', x + crewW / 2, cy + 1);
+        ctx.shadowColor = 'rgba(0,0,0,0.7)'; x += crewW;
+      }
+      if (verified) {
+        x += sp;
+        ctx.save(); ctx.translate(x, cy - tick / 2); ctx.scale(tick / 24, tick / 24);
+        ctx.fillStyle = '#D81B60'; ctx.fill(new Path2D('M12 2l2.4 1.4 2.7-.4 1.3 2.4 2.4 1.4-.4 2.7L22 12l-1.6 2.5.4 2.7-2.4 1.4-1.3 2.4-2.7-.4L12 22l-2.4-1.4-2.7.4-1.3-2.4-2.4-1.4.4-2.7L2 12l1.6-2.5-.4-2.7 2.4-1.4 1.3-2.4 2.7.4L12 2z'));
+        ctx.shadowColor = 'transparent'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.stroke(new Path2D('M8.4 12.4l2.4 2.4 4.8-5'));
+        ctx.restore();
+      }
+      if (official) {
+        const label = String(official).toUpperCase().slice(0, 16);
+        ctx.font = '900 25px system-ui, sans-serif';
+        const pw = Math.ceil(ctx.measureText(label).width) + 44;
+        const px = 6 + av + rowGap, py = lh + gap + rowH + 10;
+        const g = ctx.createLinearGradient(px, 0, px + pw, 0); g.addColorStop(0, '#22e06b'); g.addColorStop(1, '#19c7e8');
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(px, py, pw, pillH, pillH / 2); ctx.fill();
+        ctx.fillStyle = '#04210f'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        try { ctx.letterSpacing = '3px'; } catch {}
+        ctx.fillText(label, px + pw / 2, py + pillH / 2 + 1);
+        try { ctx.letterSpacing = '0px'; } catch {}
+      }
+      return { canvas, ctx };
+    };
+    const finish = (withAvatar) => {
+      const { canvas, ctx } = draw(withAvatar);
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      const bandMid = mainH + (H - mainH) / 2;
+      const grad = ctx.createLinearGradient(0, 0, W, 0); grad.addColorStop(0, '#ff4fd8'); grad.addColorStop(1, '#a855f7');
+      ctx.fillStyle = grad; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '600 50px "Courier New", ui-monospace, Menlo, monospace';
+      try { ctx.letterSpacing = '5px'; } catch {}
+      ctx.fillText('DISCOVER ON SNAPSA', W / 2, bandMid, W - 20);
       ctx.restore();
-    }
-    // "DISCOVER ON SNAPSA" (only visible on the end screen — the server crops it off the corner mark)
-    ctx.save();
-    ctx.shadowColor = 'transparent';
-    const bandMid = mainH + (H - mainH) / 2;
-    const grad = ctx.createLinearGradient(0, 0, W, 0); grad.addColorStop(0, '#ff4fd8'); grad.addColorStop(1, '#a855f7');
-    ctx.fillStyle = grad; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '600 50px "Courier New", ui-monospace, Menlo, monospace';
-    try { ctx.letterSpacing = '5px'; } catch {}
-    ctx.fillText('DISCOVER ON SNAPSA', W / 2, bandMid, W - 20);
-    ctx.restore();
-    return canvas.toDataURL('image/png').split(',')[1] || '';
+      return canvas.toDataURL('image/png').split(',')[1] || '';
+    };
+    try { return finish(true); } catch { return finish(false); }   // if the avatar blocks the picture (no CORS), draw without it
   } catch { return ''; }
 };
  
@@ -970,40 +978,97 @@ const snapXhrUploadWithPhase = (path, formData, onProgress) => new Promise((reso
   xhr.send(formData);
 });
 
-// Runs after the screen has closed, so it must not depend on any screen state.
-const startBackgroundUpload = async (formData, { name = 'Video', showToast, afterOk } = {}) => {
+// Uploads and downloads wait in a line. If the connection drops they pause ("Waiting…") and carry on by themselves when the network is back.
+const waitOnline = () => new Promise((resolve) => {
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) return resolve();
+  const h = () => { window.removeEventListener('online', h); resolve(); };
+  window.addEventListener('online', h);
+});
+const _sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const isNetworkErr = (e) => e?.message === LOST_CONNECTION || e?.code === 'OFFLINE' || (typeof navigator !== 'undefined' && navigator.onLine === false);
+const _upQueue = []; let _upPumping = false;
+const _downQueue = []; let _downPumping = false;
+
+const _runUpload = async ({ formData, opts }) => {
+  const { name = 'Video', showToast, afterOk } = opts || {};
   clearTimeout(_transferTimers.up);
-  transferSet('up', { active: true, pct: 0, phase: 'sending', label: name });
-  try {
-    const r = await snapXhrUploadWithPhase('/snapsa/videos/upload', formData, (pct, phase) => transferSet('up', { pct, phase }));
-    if (!r.ok) throw new Error(r.data?.error || `Upload failed (${r.status})`);
-    transferFinish('up', true, 'Posted');
-    showToast?.(`📹 "${name}" posted!`, 'success');
-    try { await afterOk?.(r.data); } catch {}
-    return true;
-  } catch (e) {
-    transferFinish('up', false, 'Failed');
-    showToast?.(e?.message || 'Upload failed', 'error');
-    return false;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    await waitOnline();
+    transferSet('up', { active: true, pct: 0, phase: 'sending', label: name, more: _upQueue.length });
+    try {
+      const r = await snapXhrUploadWithPhase('/snapsa/videos/upload', formData, (pct, phase) => transferSet('up', { pct, phase, more: _upQueue.length }));
+      if (!r.ok) {
+        if ([0, 502, 503, 504].includes(r.status)) { const e = new Error(LOST_CONNECTION); e.code = 'OFFLINE'; throw e; }
+        throw new Error(r.data?.error || `Upload failed (${r.status})`);
+      }
+      transferFinish('up', true, 'Posted');
+      showToast?.(`📹 "${name}" posted!`, 'success');
+      try { await afterOk?.(r.data); } catch {}
+      return true;
+    } catch (e) {
+      if (isNetworkErr(e) && attempt < 59) { transferSet('up', { phase: 'waiting' }); await _sleep(3000); continue; }
+      transferFinish('up', false, 'Failed');
+      showToast?.(e?.message || 'Upload failed', 'error');
+      return false;
+    }
+  }
+  return false;
+};
+const _pumpUploads = async () => {
+  if (_upPumping) return;
+  _upPumping = true;
+  while (_upQueue.length) {
+    const job = _upQueue.shift();
+    let ok = false; try { ok = await _runUpload(job); } catch {}
+    job.resolve(ok);
+    if (_upQueue.length) await _sleep(600);
+  }
+  _upPumping = false;
+};
+// Runs after the screen has closed, so it must not depend on any screen state.
+const startBackgroundUpload = (formData, opts = {}) => new Promise((resolve) => {
+  _upQueue.push({ formData, opts, resolve });
+  if (_upPumping) transferSet('up', { more: _upQueue.length });
+  _pumpUploads();
+});
+
+const _runSave = async (video, showToast) => {
+  clearTimeout(_transferTimers.down);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await waitOnline();
+    transferSet('down', { active: true, pct: 1, phase: 'sending', label: video?.authorDisplayName || video?.authorName || 'Video', more: _downQueue.length });
+    try {
+      const { saveVideoToDevice } = await import('./videoSave.js');
+      const saved = await saveVideoToDevice({
+        videoId: video.id, authorName: video.authorName, snapUrl: SNAP_URL, authToken: getSnapToken(),
+        onProgress: (pct) => transferSet('down', { pct: Math.max(1, Math.min(99, Math.round(pct))), phase: pct >= 80 ? 'processing' : 'sending', more: _downQueue.length }),
+      });
+      transferFinish('down', true, 'Saved');
+      showToast?.(`✅ Video saved${saved?.where ? ' to ' + saved.where : ''}!`, 'success');
+      return;
+    } catch (err) {
+      if (isNetworkErr(err) && attempt < 19) { transferSet('down', { phase: 'waiting' }); await _sleep(3000); continue; }
+      console.error('[Save]', err);
+      transferFinish('down', false, 'Failed');
+      showToast?.(`❌ Could not save video${err?.message ? ': ' + err.message : ''}`, 'error');
+      return;
+    }
   }
 };
-
-const startBackgroundSave = async (video, showToast) => {
-  clearTimeout(_transferTimers.down);
-  transferSet('down', { active: true, pct: 1, phase: 'sending', label: video?.authorName || 'Video' });
-  try {
-    const { saveVideoToDevice } = await import('./videoSave.js');
-    const saved = await saveVideoToDevice({
-      videoId: video.id, authorName: video.authorName, snapUrl: SNAP_URL, authToken: getSnapToken(),
-      onProgress: (pct) => transferSet('down', { pct: Math.max(1, Math.min(99, Math.round(pct))), phase: pct >= 80 ? 'processing' : 'sending' }),
-    });
-    transferFinish('down', true, 'Saved');
-    showToast?.(`✅ Video saved${saved?.where ? ' to ' + saved.where : ''}!`, 'success');
-  } catch (err) {
-    console.error('[Save]', err);
-    transferFinish('down', false, 'Failed');
-    showToast?.(`❌ Could not save video${err?.message ? ': ' + err.message : ''}`, 'error');
+const _pumpSaves = async () => {
+  if (_downPumping) return;
+  _downPumping = true;
+  while (_downQueue.length) {
+    const job = _downQueue.shift();
+    try { await _runSave(job.video, job.showToast); } catch {}
+    if (_downQueue.length) await _sleep(600);
   }
+  _downPumping = false;
+};
+const startBackgroundSave = (video, showToast) => {
+  _downQueue.push({ video, showToast });
+  if (_downPumping) transferSet('down', { more: _downQueue.length });
+  _pumpSaves();
 };
 
 const TransferBars = ({ floating = false }) => {
@@ -1020,7 +1085,8 @@ const TransferBars = ({ floating = false }) => {
     <div style={{ ...box, display: 'flex', gap: 14, background: 'rgba(0,0,0,.55)', padding: '4px 10px', borderRadius: 12, pointerEvents: 'none' }}>
       {items.map(({ key, color, t }) => {
         const err = t.phase === 'error';
-        const text = err ? 'Failed' : t.phase === 'done' ? '✓ Done' : (key === 'up' && t.phase === 'processing') ? 'Processing…' : `${t.pct}%`;
+        const more = t.more > 0 ? ` +${t.more}` : '';
+        const text = err ? 'Failed' : t.phase === 'done' ? '✓ Done' : t.phase === 'waiting' ? `Waiting…${more}` : (key === 'up' && t.phase === 'processing') ? `Processing…${more}` : `${t.pct}%${more}`;
         return (
           <div key={key} style={{ width: 92 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: err ? '#ef4444' : color, fontWeight: 800, fontSize: 13, lineHeight: 1.1 }}>
@@ -1556,7 +1622,7 @@ const EndScreen = ({ video, onReplay, onViewProfile }) => {
           ? <img src={video.authorAvatarUrl} style={{ width: '100%', height: '100%', objectFit: 'cover' }} alt="" onError={e => { e.target.style.display = 'none'; }} />
           : video.authorName?.[0]?.toUpperCase()}
       </div>
-      <span style={{ color: 'white', fontFamily: mono, fontSize: 26, letterSpacing: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>@{video.authorName}</span>
+      <span style={{ color: 'white', fontFamily: mono, fontSize: 26, letterSpacing: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{video.authorDisplayName || video.authorName}</span>
     </motion.div>
 
     <motion.button initial={{ y: 15, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.4 }}
@@ -2772,7 +2838,7 @@ const NotificationsScreen = ({ onBack, showToast, onOpenProfile }) => {
         if (res.ok) {
           const v = await res.json();
           window.dispatchEvent(new CustomEvent('snapsa:playVideo', { detail: { video: {
-            id: v._id, authorId: v.authorId, authorName: v.authorName,
+            id: v._id, authorId: v.authorId, authorName: v.authorName, authorDisplayName: v.authorDisplayName||'',
             caption: v.caption||'', likes: v.likes||0, comments: v.comments||0, shares: v.shares||0,
             videoUrl: mediaHref(v.videoFile), thumbUrl: mediaHref(v.thumbFile),
             c: ['#1a1a4e','#4c1d95','#be185d'],
@@ -3915,6 +3981,7 @@ const scrollRef = useRef(null);
   const mapVideo = useCallback((v) => ({
     id:          v.id||v._id,
     authorName:  v.authorName,
+    authorDisplayName: v.authorDisplayName||'',
     authorId:    v.authorId,
     authorTier:  v.authorTier||'',
     authorSnapsaTier: v.authorSnapsaTier||'',
@@ -4205,7 +4272,6 @@ const scrollToIndex = useCallback((index) => {
   };
 
 const handleDownload = useCallback((video) => {
-  if (transferBusy('down')) { showToast?.('A download is already running — watch the green bar at the top.', 'info'); return; }
   startBackgroundSave(video, showToast); // progress shows in the green ↓ bar, no popup
   setShareVideo(null);
 }, [showToast]);
@@ -4993,7 +5059,7 @@ const DownloadProgressModal = ({ video, onClose, showToast }) => {
         </h3>
         
         <p style={{ color: S.gray, fontSize: 12, marginBottom: 20 }}>
-          {video.authorName && `@${video.authorName}`}
+          {video.authorDisplayName || video.authorName || ''}
         </p>
         
         {/* Progress Bar */}
@@ -5290,7 +5356,7 @@ const DiscoverScreen = ({ showToast, onViewProfile }) => {
         </div>
       )}
       <div style={{ position:'absolute', bottom:0, left:0, right:0, padding:'16px 8px 6px', background:'linear-gradient(transparent,rgba(0,0,0,.75))' }}>
-        <p style={{ color:'white', fontSize:11, fontWeight:600, textAlign:'left', overflow:'hidden', whiteSpace:'nowrap', textOverflow:'ellipsis' }}>@{v.authorName||'snapsa'}</p>
+        <p style={{ color:'white', fontSize:11, fontWeight:600, textAlign:'left', overflow:'hidden', whiteSpace:'nowrap', textOverflow:'ellipsis' }}>{v.authorDisplayName||v.authorName||'Snapsa'}</p>
         <div style={{ display:'flex', alignItems:'center', gap:3, marginTop:2 }}>
           <Play size={9} fill="white" style={{ color:'white' }}/>
           <span style={{ color:'white', fontSize:10 }}>{fmt(v.views||v.likes||0)}</span>
@@ -14490,6 +14556,7 @@ const SnapsaSavedVideoTile = ({ v }) => {
         id: vid,
         authorId: v.authorId,
         authorName: v.authorName || 'snapsa_user',
+        authorDisplayName: v.authorDisplayName || '',
         authorTier: v.authorTier || '',
         authorSnapsaTier: v.authorSnapsaTier || '',
         crew: v.crew || userData?.crew || '',
@@ -14523,7 +14590,7 @@ const SnapsaSavedVideoTile = ({ v }) => {
       </div>
       {v.authorName && (
         <div style={{ position:'absolute', top:4, left:4, background:'rgba(0,0,0,0.55)', borderRadius:6, padding:'2px 6px' }}>
-          <span style={{ color:'white', fontSize:8, fontWeight:700 }}>@{v.authorName}</span>
+          <span style={{ color:'white', fontSize:8, fontWeight:700 }}>{v.authorDisplayName || v.authorName}</span>
         </div>
       )}
     </button>
@@ -17283,10 +17350,26 @@ const UploadVideoScreen = ({ onClose, showToast, currentUser, snapsaUsername }) 
   const [showSoundPicker, setShowSoundPicker] = useState(false);
   const [overlayText, setOverlayText] = useState('');
 
-  const handleFile = e => {
-    const f = e.target.files?.[0]; if (!f) return;
-    if (!f.type.startsWith('video/')) { showToast?.('Please select a video file','error'); return; }
-    setFile(f); setPreviewUrl(URL.createObjectURL(f));
+  const handleFile = async e => {
+    const files = Array.from(e.target.files || []).filter(f => f.type.startsWith('video/'));
+    e.target.value = '';
+    if (!files.length) { showToast?.('Please select a video file','error'); return; }
+    if (files.length === 1) { setFile(files[0]); setPreviewUrl(URL.createObjectURL(files[0])); return; }
+    // Several videos at once: they upload one after another in the background, and wait for the network if it drops.
+    const wm = await makeWatermarkOverlay(snapsaUsername || currentUser?.name);
+    const batch = files.slice(0, 20);
+    batch.forEach(f => {
+      const fd = new FormData();
+      fd.append('video', f, f.name);
+      fd.append('authorId', currentUser?._id||'unknown');
+      fd.append('authorName', snapsaUsername||currentUser?.name||'unknown');
+      fd.append('caption', '');
+      fd.append('allowDownload', 'true');
+      if (wm) fd.append('wmOverlay', wm);
+      startBackgroundUpload(fd, { name: f.name, showToast });
+    });
+    showToast?.(`⬆ ${batch.length} videos queued — follow the blue bar at the top`, 'info');
+    onClose();
   };
 
   // When a sound is selected, mute original automatically
@@ -17313,7 +17396,6 @@ const UploadVideoScreen = ({ onClose, showToast, currentUser, snapsaUsername }) 
 
       const post = async () => {
     if (!file || uploading) return;
-    if (transferBusy('up')) { showToast?.('Another upload is still running — wait for the blue bar to finish.', 'info'); return; }
     setUploading(true);
     const fd = new FormData();
     fd.append('video', file, file.name);
@@ -17430,7 +17512,7 @@ const UploadVideoScreen = ({ onClose, showToast, currentUser, snapsaUsername }) 
           <button onClick={()=>fileRef.current?.click()} style={{ padding:'14px 40px', borderRadius:999, background:S.pink, color:'white', fontWeight:700, fontSize:15, border:'none', cursor:'pointer' }}>Browse Device</button>
         </div>
       )}
-      <input ref={fileRef} type="file" accept="video/*" style={{ display:'none' }} onChange={handleFile}/>
+      <input ref={fileRef} type="file" accept="video/*" multiple style={{ display:'none' }} onChange={handleFile}/>
 
       {/* Sound picker modal */}
       <AnimatePresence>
@@ -17619,7 +17701,6 @@ const RecordVideoScreen = ({ onClose, showToast, currentUser, snapsaUsername }) 
 
   const PostVideo = async () => {
     if (!previewBlob || posting) return;
-    if (transferBusy('up')) { showToast?.('Another upload is still running — wait for the blue bar to finish.', 'info'); return; }
     setPosting(true);
     const fd = new FormData();
     fd.append('video', previewBlob, `snapsa_rec_${Date.now()}.webm`);
@@ -18411,7 +18492,7 @@ const SaveProgressModal = ({ video, snapUrl, authToken, onClose, showToast }) =>
           {done ? 'Video Saved!' : error ? 'Save Failed' : 'Saving Video'}
         </h3>
         <p style={{ color: S.gray, fontSize: 12, marginBottom: 22 }}>
-          {video.authorName}
+          {video.authorDisplayName || video.authorName}
         </p>
 
         {/* Progress bar */}

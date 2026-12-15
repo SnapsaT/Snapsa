@@ -166,7 +166,7 @@ export default function PostsScreen({ onClose, snapFetch, mediaHref, showToast, 
   const [sendFor, setSendFor] = useState(null);       // post being sent as a message
   const sharePost = useCallback((p) => setShareFor(p), []);
   const shareOutside = useCallback(async (p) => {
-    const t = `${p.authorName ? '@' + p.authorName + ' on Snapsa: ' : ''}${(p.text || '').slice(0, 200)}`;
+    const t = `${(p.authorDisplayName || p.authorName) ? (p.authorDisplayName || p.authorName) + ' on Snapsa: ' : ''}${(p.text || '').slice(0, 200)}`;
     try { const { Share } = await import('@capacitor/share'); await Share.share({ text: t, dialogTitle: 'Share post' }); }
     catch { try { await navigator.share?.({ text: t }); } catch { return; } }
     snapFetch(`/snapsa/posts/${p._id}/share`, { method: 'POST' }).catch(() => {});
@@ -265,7 +265,7 @@ export default function PostsScreen({ onClose, snapFetch, mediaHref, showToast, 
         </div>
       )}
       {sendFor && <SendToChatSheet title="Send post to…" snapFetch={snapFetch} snapUrl="" showToast={showToast}
-        message={`📝 ${sendFor.authorName ? '@' + sendFor.authorName + ' on Snapsa' : 'A Snapsa post'}${sendFor.text ? ':\n“' + sendFor.text.slice(0, 280) + '”' : ''}`}
+        message={`📝 ${(sendFor.authorDisplayName || sendFor.authorName) ? (sendFor.authorDisplayName || sendFor.authorName) + ' on Snapsa' : 'A Snapsa post'}${sendFor.text ? ':\n“' + sendFor.text.slice(0, 280) + '”' : ''}`}
         sharedPath={`/snapsa/posts/${sendFor._id}/share`}
         onClose={(n) => { if (n) setPosts(l => (l || []).map(x => x._id === sendFor._id ? { ...x, shareCount: (x.shareCount || 0) + n } : x)); setSendFor(null); setShareFor(null); }} />}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: 'calc(var(--sat, env(safe-area-inset-top, 0px)) + 12px) 14px 10px', background: '#000', borderBottom: `1px solid ${C.border}` }}>

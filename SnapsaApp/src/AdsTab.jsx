@@ -21,7 +21,7 @@ export function SponsoredCard({ snapFetch, mediaHref = (u) => u }) {
   return (
     <div ref={ref} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 18, padding: 14 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-        <span style={{ color: C.gray, fontSize: 11, fontWeight: 800, letterSpacing: 1 }}>SPONSORED{ad.ownerName ? ` · @${ad.ownerName}` : ''}</span>
+        <span style={{ color: C.gray, fontSize: 11, fontWeight: 800, letterSpacing: 1 }}>SPONSORED{ad.ownerName ? ` · ${ad.ownerName}` : ''}</span>
       </div>
       {ad.mediaUrl && (ad.mediaType === 'video'
         ? <video src={mediaHref(ad.mediaUrl)} controls playsInline muted style={{ width: '100%', borderRadius: 12, maxHeight: 320, background: '#000' }} />
@@ -48,7 +48,7 @@ export function FeedAdSlide({ snapFetch, mediaHref = (u) => u, active }) {
         ? <video ref={vref} src={mediaHref(ad.mediaUrl)} loop muted playsInline style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} />
         : <img src={mediaHref(ad.mediaUrl)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} />)}
       <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: '60px 18px calc(110px + env(safe-area-inset-bottom,0px))', background: 'linear-gradient(transparent,rgba(0,0,0,.88))' }}>
-        <span style={{ background: 'rgba(255,255,255,.18)', color: 'white', fontSize: 10.5, fontWeight: 800, letterSpacing: 1.2, padding: '3px 9px', borderRadius: 999 }}>SPONSORED{ad.ownerName ? ` · @${ad.ownerName}` : ''}</span>
+        <span style={{ background: 'rgba(255,255,255,.18)', color: 'white', fontSize: 10.5, fontWeight: 800, letterSpacing: 1.2, padding: '3px 9px', borderRadius: 999 }}>SPONSORED{ad.ownerName ? ` · ${ad.ownerName}` : ''}</span>
         <p style={{ color: 'white', fontWeight: 800, fontSize: 19, margin: '10px 0 4px' }}>{ad.title}</p>
         {ad.text && <p style={{ color: '#e9e2ff', fontSize: 14, margin: '0 0 12px', lineHeight: 1.45 }}>{ad.text}</p>}
         {ad.ctaUrl && <button onClick={go} style={{ width: '100%', padding: 14, borderRadius: 14, border: 'none', background: 'linear-gradient(135deg,#8b2cf5,#ff2d95)', color: 'white', fontWeight: 800, fontSize: 15, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>{ad.ctaLabel} <ExternalLink size={16} /></button>}
@@ -78,7 +78,7 @@ export function StoryAdSlide({ ad, snapFetch, mediaHref = (u) => u, onDone, onCl
         ? <video ref={vref} src={mediaHref(ad.mediaUrl)} autoPlay muted playsInline onEnded={() => onDone?.()} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} />
         : <img src={mediaHref(ad.mediaUrl)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} />)}
       <div style={{ position: 'absolute', top: 'calc(var(--sat, env(safe-area-inset-top, 0px)) + 18px)', left: 14, right: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', zIndex: 3 }}>
-        <span style={{ background: 'rgba(255,255,255,.2)', color: 'white', fontSize: 10.5, fontWeight: 800, letterSpacing: 1.2, padding: '3px 9px', borderRadius: 999 }}>SPONSORED{ad.ownerName ? ` · @${ad.ownerName}` : ''}</span>
+        <span style={{ background: 'rgba(255,255,255,.2)', color: 'white', fontSize: 10.5, fontWeight: 800, letterSpacing: 1.2, padding: '3px 9px', borderRadius: 999 }}>SPONSORED{ad.ownerName ? ` · ${ad.ownerName}` : ''}</span>
         <button onClick={(e) => { e.stopPropagation(); onClose?.(); }} aria-label="Close" style={{ background: 'rgba(0,0,0,.5)', border: 'none', borderRadius: '50%', padding: 7 }}><X size={18} style={{ color: 'white' }} /></button>
       </div>
       <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: '60px 18px calc(28px + env(safe-area-inset-bottom,0px))', background: 'linear-gradient(transparent,rgba(0,0,0,.88))', zIndex: 3 }}>
@@ -105,10 +105,15 @@ export default function AdsTab({ snapFetch, showToast, coins = 0, onCoins }) {
 
   const plan = plans.find(p => p.days === f.days);
   const enough = plan ? coins >= plan.coins : false;
-  const valid = f.title.trim().length >= 3 && plan && enough;
+  const titleOk = f.title.trim().length >= 2;
+  const valid = titleOk && !!plan;   // coins are checked by the server, so a stale balance on the phone can never block the button
 
   const publish = async () => {
-    if (!valid || busy) return; setBusy(true);
+    if (busy) return;
+    if (!plan) { showToast?.('Choose how long the ad should run', 'error'); return; }
+    if (!titleOk) { showToast?.('Add a headline (at least 2 letters)', 'error'); return; }
+    if (f.ctaUrl && !/^https:\/\//i.test(f.ctaUrl)) { showToast?.('The link must start with https://', 'error'); return; }
+    setBusy(true);
     try {
       const fd = new FormData();
       if (file) fd.append('media', file);
@@ -152,7 +157,7 @@ export default function AdsTab({ snapFetch, showToast, coins = 0, onCoins }) {
             <span style={{ display: 'block', fontSize: 10.5, opacity: .7 }}>${p.usd.toFixed(2)}</span>
           </button>))}
       </div>
-      {plan && !enough && <p style={{ color: '#f87171', fontSize: 13, margin: '4px 0 0' }}>You have {coins} coins. This plan needs {plan.coins}.</p>}
+      {plan && coins > 0 && !enough && <p style={{ color: '#f87171', fontSize: 13, margin: '4px 0 0' }}>You have {coins} coins. This plan needs {plan.coins}.</p>}
 
       <p style={{ color: C.gray, fontSize: 11, fontWeight: 800, letterSpacing: 1, margin: '16px 0 8px' }}>3 · YOUR AD</p>
       {preview ? (
@@ -169,9 +174,10 @@ export default function AdsTab({ snapFetch, showToast, coins = 0, onCoins }) {
       <input style={inp} value={f.ctaUrl} onChange={e => setF(x => ({ ...x, ctaUrl: e.target.value.trim() }))} placeholder="Link (https://…), optional" />
       <input style={inp} value={f.ctaLabel} onChange={e => setF(x => ({ ...x, ctaLabel: e.target.value.slice(0, 24) }))} placeholder="Button text" />
 
-      <button onClick={publish} disabled={!valid || busy} style={{ width: '100%', padding: 15, borderRadius: 14, border: 'none', fontWeight: 800, fontSize: 16, color: 'white', background: valid ? 'linear-gradient(135deg,#8b2cf5,#ff2d95)' : 'rgba(255,255,255,.12)', opacity: busy ? .6 : 1 }}>
+      <button onClick={publish} disabled={busy} style={{ width: '100%', padding: 15, borderRadius: 14, border: 'none', fontWeight: 800, fontSize: 16, color: 'white', background: valid ? 'linear-gradient(135deg,#8b2cf5,#ff2d95)' : 'rgba(255,255,255,.18)', opacity: busy ? .6 : 1 }}>
         {busy ? 'Sending…' : plan ? `Pay ${plan.coins} coins and send for review` : 'Choose a plan'}
       </button>
+      {!titleOk && <p style={{ color: '#fbbf24', fontSize: 12.5, margin: '8px 2px 0' }}>Add a headline (at least 2 letters) to continue.</p>}
       <p style={{ color: C.gray, fontSize: 12, margin: '10px 2px 0' }}>Every ad is checked before it goes live. If it is rejected, your coins come back. The run starts when it is approved.</p>
     </div>
   );
@@ -215,7 +221,7 @@ export function AdminPromoReview({ snapFetch, showToast }) {
           {a.mediaUrl && (a.mediaType === 'video' ? <video src={a.mediaUrl} controls style={{ width: '100%', borderRadius: 10, maxHeight: 220 }} /> : <img src={a.mediaUrl} alt="" style={{ width: '100%', borderRadius: 10, maxHeight: 220, objectFit: 'cover' }} />)}
           <p style={{ color: 'white', fontWeight: 800, margin: '8px 0 2px' }}>{a.title}</p>
           <p style={{ color: C.gray, fontSize: 13, margin: 0 }}>{a.text}</p>
-          <p style={{ color: C.gray, fontSize: 12, margin: '6px 0' }}>@{a.ownerName} · {a.days} days · {a.coinsPaid} coins{a.ctaUrl ? ` · ${a.ctaUrl}` : ''}</p>
+          <p style={{ color: C.gray, fontSize: 12, margin: '6px 0' }}>{a.ownerName} · {a.days} days · {a.coinsPaid} coins{a.ctaUrl ? ` · ${a.ctaUrl}` : ''}</p>
           <div style={{ display: 'flex', gap: 8 }}>
             <button onClick={() => decide(a, false)} style={{ flex: 1, padding: 10, borderRadius: 10, border: 'none', background: '#ef4444', color: 'white', fontWeight: 700 }}>Reject</button>
             <button onClick={() => decide(a, true)} style={{ flex: 2, padding: 10, borderRadius: 10, border: 'none', background: '#16a34a', color: 'white', fontWeight: 700 }}>Approve</button>
