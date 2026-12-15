@@ -1,0 +1,16 @@
+{
+  "name": "snapsa_security",
+  "type": "module",
+  "description": "Snapsa end-to-end message, post and call encryption, built for WebAssembly",
+  "version": "0.1.0",
+  "files": [
+    "snapsa_security_bg.wasm",
+    "snapsa_security.js",
+    "snapsa_security.d.ts"
+  ],
+  "main": "snapsa_security.js",
+  "types": "snapsa_security.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
